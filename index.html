@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Patch·Configurator v5.5 BETA</title>
+<title>Patch·Configurator v5.6 BETA</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <style>
   :root{
@@ -604,6 +604,8 @@
   .flow-node{cursor:pointer;}
   body.flow-manual .flow-node{cursor:grab;}
   .flow-hit{cursor:pointer;}
+  .flow-box-bar{margin-bottom:10px;}
+  .clk-card.is-picked{border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft);}
   .flow-ct{display:flex; align-items:center; gap:6px; font-size:12.5px; color:var(--ink-soft); text-transform:none; letter-spacing:0; font-family:inherit;}
   .flow-ct select{font-size:12px; padding:3px 6px;}
   .flow-conn{font-size:13px;}
@@ -793,7 +795,7 @@
     <div class="topbar-left">
       <div class="brand">
         <span class="eyebrow">Carter's Studio Tools <span class="beta-badge" id="betaBadge" hidden title="Beta build: saves to its own storage, separate from your stable projects">Beta</span></span>
-        <span class="brand-mark">Patch<span>·</span>Configurator v5.5</span>
+        <span class="brand-mark">Patch<span>·</span>Configurator v5.6</span>
       </div>
       <div class="menu-wrap">
         <button class="btn btn-sm project-btn" id="projectBtn" type="button" aria-haspopup="true" aria-expanded="false" title="Projects"><span class="project-name" id="projectName">Project</span><span class="project-caret">▾</span></button>
@@ -2234,6 +2236,9 @@ var ui = {
   flowSel: {},          // diagram: selected cable (link) ids
   flowFocus: null,      // diagram: the cable(s) whose whole path is lit (a list of cable ids)
   flowRowSel: {},       // diagram: ids of the jacks in the port row that was clicked
+  flowBox: null,        // diagram: the box (gear or bay id) whose editor is open in the Inspector
+  clockBox: null,       // clock tab: the piece whose editor is open in the Inspector
+  patchAfterAdd: true,  // Add gear: offer "Patch it in…" straight away
   flowLegendAll: false, // diagram legend: also list cable types that have no cables yet
   flowHidden: {},       // diagram: cable type ids switched off ("" = untyped)
   flowZoom: null,       // diagram zoom (null = fit the width)
@@ -3988,6 +3993,7 @@ function renderGearInspector(host, bay){
           '<label>Up–down <input type="range" id="gearPhotoY" min="0" max="100" value="'+clampPct(g.photoY)+'" aria-label="Photo vertical position" /></label>' +
         '</div></div>' : '') +
     '<div class="field"><label>Actions</label><div class="btn-row">' +
+      (chassis ? '' : '<button class="btn btn-sm" id="gearPatchInBtn" type="button" title="Connect this piece’s channels to the next free jacks on an XLR or TRS patchbay and label them">Patch it in…</button>') +
       '<button class="btn btn-sm btn-ghost" id="gearLibraryBtn" type="button" title="Save this piece (size, notes and photo) to your gear library">Save to library</button>' +
       '<button class="btn btn-sm btn-ghost" id="gearCopyBtn" type="button">Copy</button>' +
       '<button class="btn btn-sm btn-ghost" id="gearDuplicateBtn" type="button">Duplicate</button>' +
@@ -3997,6 +4003,8 @@ function renderGearInspector(host, bay){
       ? '<div class="flow-panel"><div class="flow-head"><h3>Signal flow</h3></div><p class="insp-empty" style="padding:0;">Modules connect through the backplane jacks under their slot — click the IN or OUT jack under slot ' + (gItem.topU + 1) + (g.heightU > 1 ? ' – ' + (gItem.topU + g.heightU) : '') + ' to name it and connect it.</p></div>'
       : flowPanelHtml("gear", g.id));
   if(!chassis) wireFlowPanel();
+  var patchInBtn = document.getElementById("gearPatchInBtn");
+  if(patchInBtn) patchInBtn.addEventListener("click", function(){ openPatchIn(g.id); });
   document.getElementById("gearCopyBtn").addEventListener("click", function(){ copyGear([g]); });
   document.getElementById("gearDuplicateBtn").addEventListener("click", function(){ duplicateGear(bay.id, [g]); });
   document.getElementById("gearLibraryBtn").addEventListener("click", function(){ saveGearToLibrary(g); });
@@ -4420,6 +4428,7 @@ function applyRangePlan(rows, opts){
       if(lbl){ setEpLabel(ep, lbl); copied++; }
     });
   }
+  if(opts.after) opts.after(rows);
   markDirty();
   return {made:made, replaced:replaced, copied:copied, skipped:rows.filter(function(r){ return r.status === "skip"; }).length, same:rows.filter(function(r){ return r.status === "same"; }).length};
 }
@@ -4616,6 +4625,190 @@ function openConnectRange(cfg){
       all();
     }
   });
+}
+
+/* ---------- "Patch it in…": a rack piece's channels onto an XLR / TRS patchbay in one step ---------- */
+// Outputs go to the top row of a TRS bay and inputs to the bottom row (an XLR bay has one row, so they go one after the other).
+function patchInBays(){ return state.bays.filter(function(b){ return b.type === "xlr" || b.type === "trs"; }); }
+function patchInRuns(bay){
+  var runs = linkRuns().filter(function(r){ return r.bay.id === bay.id; });
+  function byKey(k){ return runs.filter(function(r){ return r.key === k; })[0] || null; }
+  if(bay.type === "trs") return {outs:byKey(bay.id + "|top"), ins:byKey(bay.id + "|bottom"), shared:false};
+  var one = runs[0] || null;
+  return {outs:one, ins:one, shared:true};
+}
+// A jack is free when nothing is plugged in and nobody has typed a label on it.
+function patchJackFree(ep, side, taken){
+  if(taken[ep.id] || epTypedLabel(ep)) return false;
+  return side === "outs" ? !incomingLink(ep.id) : outgoingLinks(ep.id).length === 0;
+}
+// The first block of `need` free jacks in a run; if none is long enough, the start of the longest block. ok = the whole piece fits.
+function patchFirstFree(run, side, need, taken){
+  var best = -1, bestLen = 0, i = 0, n = run.eps.length;
+  while(i < n){
+    if(!patchJackFree(run.eps[i], side, taken)){ i++; continue; }
+    var j = i; while(j < n && patchJackFree(run.eps[j], side, taken)) j++;
+    if(j - i >= need) return {i:i, ok:true};
+    if(j - i > bestLen){ bestLen = j - i; best = i; }
+    i = j;
+  }
+  return {i:best === -1 ? 0 : best, ok:false};
+}
+function patchInLabel(g, ep, both){
+  var typed = epTypedLabel(ep);
+  if(typed) return typed;
+  return gearDisplayName(g) + " " + (both ? (ep.dir === "in" ? "In " : "Out ") : "") + ep.n;
+}
+function openPatchIn(gearId){
+  if(ui.readOnly) return;
+  var gh = findGear(gearId), g = gh && gh.gear;
+  if(!g || gh.bay.type !== "rack") return;
+  var runsAll = linkRuns();
+  function gRun(dir){ return runsAll.filter(function(r){ return r.gear && r.gear.id === g.id && r.dir === dir; })[0] || null; }
+  var gOut = gRun("out"), gIn = gRun("in");
+  if(!gOut && !gIn){ showToast("Give this piece some inputs or outputs first, then patch it in.", "error"); return; }
+  var bays = patchInBays().filter(function(b){ return !(g.bayId && b.id === g.bayId); });
+  if(!bays.length){ showToast("Add an XLR or TRS bay first, then patch this piece into it.", "error"); return; }
+  var both = !!(gOut && gIn);
+  var v = {bay:"", doO:!!gOut, doI:!!gIn, sO:0, sI:0, labels:true, ct:"auto"};
+  function autoStarts(bayId){
+    var bay = getBay(bayId), pr = patchInRuns(bay), taken = {}, res = {sO:0, sI:0, ok:true}, a;
+    if(gOut && pr.outs){
+      a = patchFirstFree(pr.outs, "outs", gOut.eps.length, taken); res.sO = a.i; if(!a.ok) res.ok = false;
+      if(pr.shared) for(var k = 0; k < gOut.eps.length; k++){ var pe = pr.outs.eps[a.i + k]; if(pe) taken[pe.id] = true; }
+    } else if(gOut) res.ok = false;
+    if(gIn && pr.ins){
+      a = patchFirstFree(pr.ins, "ins", gIn.eps.length, taken); res.sI = a.i; if(!a.ok) res.ok = false;
+    } else if(gIn) res.ok = false;
+    return res;
+  }
+  function pickBay(id){ v.bay = id; var a = autoStarts(id); v.sO = a.sO; v.sI = a.sI; }
+  var first = null;
+  bays.forEach(function(b){ if(!first && autoStarts(b.id).ok) first = b; });
+  pickBay((first || bays[0]).id);
+
+  function compute(){
+    var bay = getBay(v.bay), pr = patchInRuns(bay), pairs = [], sides = [], outPorts = {}, notes = [];
+    if(v.doO && gOut && pr.outs){
+      gOut.eps.forEach(function(ep, k){ var pt = pr.outs.eps[v.sO + k]; if(pt){ pairs.push({from:ep, to:pt}); sides.push("outs"); outPorts[pt.id] = true; } });
+      if(v.sO + gOut.eps.length > pr.outs.eps.length) notes.push("Only " + Math.max(0, pr.outs.eps.length - v.sO) + " of " + gOut.eps.length + " outputs fit from there.");
+    }
+    if(v.doI && gIn && pr.ins){
+      gIn.eps.forEach(function(ep, k){ var pt = pr.ins.eps[v.sI + k]; if(pt){ pairs.push({from:pt, to:ep}); sides.push("ins"); } });
+      if(v.sI + gIn.eps.length > pr.ins.eps.length) notes.push("Only " + Math.max(0, pr.ins.eps.length - v.sI) + " of " + gIn.eps.length + " inputs fit from there.");
+    }
+    var rows = simulatePairs(pairs, false);
+    rows.forEach(function(r, i){
+      r.side = sides[i]; r.port = r.side === "outs" ? r.to : r.from; r.chan = r.side === "outs" ? r.from : r.to;
+      if(r.side === "ins" && pr.shared && outPorts[r.port.id]){ r.status = "skip"; r.note = "that jack is taking an output"; }
+    });
+    return {rows:rows, notes:notes, pr:pr, bay:bay};
+  }
+  function startOptions(run, sel, side){
+    if(!run) return "";
+    return run.eps.map(function(e, i){
+      var lbl = epTypedLabel(e), used = side === "outs" ? incomingLink(e.id) : outgoingLinks(e.id).length;
+      return '<option value="'+i+'"'+(i === sel ? " selected" : "")+'>' + escapeHtml(shortChan(e) + (lbl ? " — " + lbl : "") + (used ? " · in use" : "")) + '</option>';
+    }).join("");
+  }
+  var body =
+    '<div class="cr-form" id="piForm">' +
+      '<div class="cr-row"><div class="field field-grow"><label for="piBay">Patchbay</label><select id="piBay">' +
+        bays.map(function(b){ return '<option value="'+escapeAttr(b.id)+'">'+escapeHtml(b.name + " (" + (b.type === "trs" ? "TRS " + b.size + "pt" : "XLR") + ")")+'</option>'; }).join("") +
+      '</select></div></div>' +
+      (gOut ? '<div class="cr-row"><label class="cr-check"><input type="checkbox" id="piOuts" /> <span id="piOutsTxt"></span></label>' +
+        '<div class="field"><label for="piStartO">Start at</label><select id="piStartO"></select></div></div>' : '') +
+      (gIn ? '<div class="cr-row"><label class="cr-check"><input type="checkbox" id="piIns" /> <span id="piInsTxt"></span></label>' +
+        '<div class="field"><label for="piStartI">Start at</label><select id="piStartI"></select></div></div>' : '') +
+      '<div class="cr-row cr-opts"><label class="cr-check"><input type="checkbox" id="piLabels" checked /> Label the jacks with the channel names</label>' +
+        '<div class="field"><label for="piCt">Cable type</label><select id="piCt"><option value="auto">Automatic</option>' + cableTypeOptions("") + '</select></div></div>' +
+      '<div class="cr-table-wrap"><table class="cr-table" id="piTable" aria-label="Preview of the cables"></table></div>' +
+      '<p class="insp-empty" id="piSummary" style="padding:0;" role="status"></p>' +
+    '</div>';
+  var done = null;
+  openDialog({
+    title: "Patch it in — " + gearDisplayName(g),
+    width: 700,
+    bodyHtml: body,
+    buttons: [{label:"Cancel", cls:"btn-ghost"}, {label:"Patch in", cls:"btn-primary", primary:true, onClick:function(){
+      var c = compute(), todo = c.rows.filter(function(r){ return r.status === "new" || r.status === "replace"; });
+      if(!todo.length){ showToast(c.rows.length ? "Nothing new to connect — see the list for why." : "Choose outputs or inputs to patch in first.", "error"); return false; }
+      var labelled = 0;
+      var res = applyRangePlan(c.rows, {copyLabels:false, cableType:v.ct, after:function(rows){
+        if(!v.labels) return;
+        rows.forEach(function(r){
+          if(r.status !== "new" && r.status !== "replace") return;
+          if(epTypedLabel(r.port)) return;
+          setEpLabel(r.port, patchInLabel(g, r.chan, both)); labelled++;
+        });
+      }});
+      if(!res) return;
+      var bayId = c.bay.id, bayName = c.bay.name;
+      renderAll();
+      showActionToast("Patched " + res.made + (res.made === 1 ? " channel" : " channels") + " into " + bayName + (labelled ? " · labelled " + labelled + (labelled === 1 ? " jack" : " jacks") : "") + (res.skipped ? " · skipped " + res.skipped : "") + ".", [
+        {label:"Show " + bayName, onClick:function(){ jumpToResult({kind:"bay", bayId:bayId}); }},
+        {label:"OK"}
+      ]);
+    }}],
+    focus: "#piBay",
+    onOpen: function(root){
+      var el = function(id){ return root.querySelector("#" + id); };
+      function sync(){
+        var bay = getBay(v.bay), pr = patchInRuns(bay), trs = bay.type === "trs";
+        el("piBay").value = v.bay;
+        if(gOut){
+          el("piOuts").checked = v.doO;
+          el("piOutsTxt").textContent = "Outputs (" + gOut.eps.length + ") → " + (trs ? "top row" : "jacks");
+          el("piStartO").innerHTML = startOptions(pr.outs, v.sO, "outs"); el("piStartO").disabled = !v.doO || !pr.outs;
+        }
+        if(gIn){
+          el("piIns").checked = v.doI;
+          el("piInsTxt").textContent = "Inputs (" + gIn.eps.length + ") ← " + (trs ? "bottom row" : "jacks");
+          el("piStartI").innerHTML = startOptions(pr.ins, v.sI, "ins"); el("piStartI").disabled = !v.doI || !pr.ins;
+        }
+      }
+      function draw(){
+        var c = compute(), tbl = el("piTable");
+        var html = '<thead><tr><th>Channel</th><th></th><th>Jack</th><th>Jack label</th><th>Result</th></tr></thead><tbody>', counts = {n:0, r:0, s:0, same:0};
+        c.rows.forEach(function(r){
+          var txt = r.status === "new" ? "New" : r.status === "replace" ? "Replaces its cable" : r.status === "same" ? "Already connected" : "Skipped — " + r.note;
+          counts[r.status === "new" ? "n" : r.status === "replace" ? "r" : r.status === "same" ? "same" : "s"]++;
+          var cur = epTypedLabel(r.port), will = !cur && v.labels && (r.status === "new" || r.status === "replace") ? patchInLabel(g, r.chan, both) : "";
+          html += '<tr class="cr-'+r.status+'"><td>'+escapeHtml(shortChan(r.chan))+'</td><td class="cr-arrow">'+(r.side === "outs" ? "→" : "←")+'</td><td>'+escapeHtml(shortChan(r.port))+'</td>' +
+            '<td>'+(cur ? '<b>'+escapeHtml(cur)+'</b>' : will ? '<i>'+escapeHtml(will)+'</i>' : "")+'</td><td>'+escapeHtml(txt)+'</td></tr>';
+        });
+        tbl.innerHTML = html + '</tbody>';
+        var parts = [counts.n + " new"];
+        if(counts.r) parts.push(counts.r + " replaced");
+        if(counts.same) parts.push(counts.same + " already connected");
+        if(counts.s) parts.push(counts.s + " skipped");
+        el("piSummary").textContent = (c.rows.length ? parts.join(" · ") + "." : "Nothing to patch yet.") + (c.notes.length ? " " + c.notes.join(" ") : "") +
+          (getBay(v.bay).type === "trs" ? "" : " An XLR bay has one row, so outputs and inputs are placed one after the other.");
+        var go = root.querySelector('[data-dlg="1"]'), todo = counts.n + counts.r;
+        go.textContent = todo ? "Patch in " + todo : "Patch in"; go.disabled = !todo;
+      }
+      function all(){ sync(); draw(); }
+      root.addEventListener("change", function(e){
+        var t = e.target;
+        if(t.id === "piBay"){ pickBay(t.value); all(); }
+        else if(t.id === "piOuts"){ v.doO = t.checked; all(); }
+        else if(t.id === "piIns"){ v.doI = t.checked; all(); }
+        else if(t.id === "piStartO"){ v.sO = Number(t.value) || 0; draw(); }
+        else if(t.id === "piStartI"){ v.sI = Number(t.value) || 0; draw(); }
+        else if(t.id === "piLabels"){ v.labels = t.checked; draw(); }
+        else if(t.id === "piCt"){ v.ct = t.value; }
+      });
+      all();
+    }
+  });
+}
+/* an offer made right after a piece with channels is added: patch it into a bay now? */
+function offerPatchIn(g){
+  if(ui.readOnly || !g || !(g.ins || g.outs) || !patchInBays().length) return;
+  showActionToast("Added " + gearDisplayName(g) + ". Patch it into a patchbay now?", [
+    {label:"Patch it in…", onClick:function(){ openPatchIn(g.id); }},
+    {label:"Not now"}
+  ]);
 }
 
 function flowBriefText(ep){
@@ -4887,7 +5080,9 @@ function renderInspectorBase(){
   var bay = getActiveBay();
   if(ui.section === "flow"){ renderFlowInspector(host); return; }
   if(ui.section === "clock"){
-    host.innerHTML = '<div class="insp-bar"><p class="insp-empty">The Clock tab follows clock cables. Mark a piece’s clock jacks with “+ Clock in” / “+ Clock out” (or tick “Clock” on a channel) in its Inspector, then use “Set clock source…” here. Cables from a clock output into a clock input are picked up automatically.</p></div>';
+    var cbt = clockBoxTarget();
+    if(cbt){ renderBoxEditor(host, cbt, "clock"); return; }
+    host.innerHTML = '<div class="insp-bar"><p class="insp-empty">Click a piece’s name to edit it here. The Clock tab follows clock cables. Mark a piece’s clock jacks with “+ Clock in” / “+ Clock out” (or tick “Clock” on a channel) in its Inspector, then use “Set clock source…” here. Cables from a clock output into a clock input are picked up automatically.</p></div>';
     return;
   }
   if(isGearBay(bay)){ renderGearInspector(host, bay); return; }
@@ -5894,6 +6089,7 @@ function renderAddGearModal(){
               '<div class="field"><label>Channels <span style="text-transform:none;letter-spacing:0;">(optional — for signal-flow links)</span></label><div class="chan-row">' +
                 '<label>Inputs <input type="number" id="addGearIns" min="0" max="'+MAX_GEAR_CH+'" value="0" /></label>' +
                 '<label>Outputs <input type="number" id="addGearOuts" min="0" max="'+MAX_GEAR_CH+'" value="0" /></label></div></div>') +
+          (!chassis && patchInBays().length && !ui.readOnly ? '<label class="cr-check"><input type="checkbox" id="addGearPatch"'+(ui.patchAfterAdd !== false ? ' checked' : '')+' /> Then choose where to patch it in (when it has inputs or outputs)</label>' : '') +
           '<p class="insp-empty" style="padding:0;">'+(at ? (chassis ? 'Placing it in slot '+(at.topU+1)+' where you double-clicked · ' : 'Placing it at U'+(at.topU+1)+' where you double-clicked · ') : '')+unitText(rack, rackFreeU(rack))+' free in this '+(chassis ? 'chassis' : 'rack')+'</p>' +
           '<div class="btn-row"><button type="button" class="btn btn-primary btn-sm" id="createGearBtn">'+(chassis ? 'Add to chassis' : 'Add to rack')+'</button>' +
             '<button type="button" class="btn btn-sm btn-ghost" id="gearFromLibraryBtn">Choose from library…</button></div>' +
@@ -5937,10 +6133,13 @@ function renderAddGearModal(){
       g.ins = clampChannels(document.getElementById("addGearIns").value); g.outs = clampChannels(document.getElementById("addGearOuts").value);
       if(g.ins || g.outs) markDirty();
     }
+    var patchChk = document.getElementById("addGearPatch"), wantPatch = !!(patchChk && patchChk.checked);
+    if(patchChk) ui.patchAfterAdd = wantPatch;
     closeAddGearModal();
     ui.activeBay[rack.type] = rack.id;
     ui.selection = [g.id]; ui.anchor = g.id;
     renderAll();
+    if(wantPatch && (g.ins || g.outs)) openPatchIn(g.id);
   }
   document.getElementById("createGearBtn").addEventListener("click", commit);
   nameInput.addEventListener("keydown", function(e){ if(e.key==="Enter"){ e.preventDefault(); commit(); } });
@@ -6049,6 +6248,7 @@ function addLibraryEntryToRack(entry, rackId, at){
   ui.selection = [g.id]; ui.anchor = g.id;
   markDirty();
   renderAll();
+  if(!chassis) offerPatchIn(g);
   return g;
 }
 function libFaceHtml(it){
@@ -7964,9 +8164,9 @@ function clockEdgeText(edges){
 function clockCardHtml(node, depth, model, ro){
   var d = node.dev, g = d.gear;
   var html = '<div class="clk-node" style="--depth:'+depth+'">';
-  html += '<div class="clk-card' + (d.status === "warn" ? ' is-warn' : '') + (node.repeat ? ' is-repeat' : '') + '" data-clk-card="'+escapeAttr(d.id)+'">';
+  html += '<div class="clk-card' + (d.status === "warn" ? ' is-warn' : '') + (node.repeat ? ' is-repeat' : '') + (ui.clockBox === d.id ? ' is-picked' : '') + '" data-clk-card="'+escapeAttr(d.id)+'">';
   html += '<div class="clk-card-main">' +
-    '<button type="button" class="clk-name" data-clk-jump="'+escapeAttr(d.id)+'" title="Show this piece in its rack">' + escapeHtml(gearDisplayName(g)) + '</button>' +
+    '<button type="button" class="clk-name" data-clk-jump="'+escapeAttr(d.id)+'" title="Edit this piece in the Inspector">' + escapeHtml(gearDisplayName(g)) + '</button>' +
     '<span class="clk-bay">' + escapeHtml(d.bay.name) + '</span>' + clockStatusBadge(d) +
     (node.edges && node.edges.length ? '<span class="clk-via">' + clockEdgeText(node.edges) + '</span>' : '') +
     (node.repeat ? '<span class="clk-via">already shown above — it follows more than one source</span>' : '') +
@@ -8018,6 +8218,11 @@ function renderClockTab(host){
 function clockTabClick(e){
   var t = e.target;
   var jump = t.closest("[data-clk-jump]");
+  if(jump && jump.classList.contains("clk-name")){
+    ui.clockBox = jump.getAttribute("data-clk-jump");
+    renderGrid(); renderInspector();
+    return;
+  }
   if(jump){
     var hit = findGear(jump.getAttribute("data-clk-jump"));
     if(hit) jumpToResult({kind:"gear", bayId:hit.bay.id, itemId:hit.gear.id});
@@ -8680,6 +8885,7 @@ function flowSvg(model, opts){
     if(!exp) s += '<title>' + escapeHtml(nd.title + " — " + nd.sub) + '</title>';
     s += '<rect x="'+nd.x+'" y="'+nd.y+'" width="'+nd.w+'" height="'+nd.h+'" rx="6" fill="#2E3134" stroke="#454A4D"/>' +
       '<rect x="'+nd.x+'" y="'+nd.y+'" width="5" height="'+nd.h+'" rx="2" fill="'+(nd.color || "#5E6567")+'"/>' +
+      (!exp && ui.flowBox === nd.id ? '<rect x="'+(nd.x - 2)+'" y="'+(nd.y - 2)+'" width="'+(nd.w + 4)+'" height="'+(nd.h + 4)+'" rx="8" fill="none" stroke="#4FC79A" stroke-width="2"/>' : '') +
       '<text x="'+(nd.x + 14)+'" y="'+(nd.y + 14)+'" font-family="'+FONT+'" font-weight="700" font-size="12" fill="#ECEFED">'+escapeHtml(fTrunc(nd.title, 34))+'</text>' +
       '<text x="'+(nd.x + 14)+'" y="'+(nd.y + 25)+'" font-family="'+MONO+'" font-size="8.5" fill="#9BA2A0">'+escapeHtml(fTrunc(nd.sub.toUpperCase(), 40))+'</text>';
     nd.rows.forEach(function(r){
@@ -8773,7 +8979,7 @@ function flowToggleLinkInPlace(id){
   }
   renderInspector();
 }
-function flowClearSelection(){ ui.flowSel = {}; ui.flowRowSel = {}; ui.flowFocus = null; }
+function flowClearSelection(){ ui.flowSel = {}; ui.flowRowSel = {}; ui.flowFocus = null; ui.flowBox = null; }
 // A click on one port row: its cables are selected, and a plain click also traces them from start to finish.
 function flowSelectRow(epIds, additive){
   var m = ui.flowModel, hidden = ui.flowHidden || {};
@@ -8822,6 +9028,7 @@ function renderFlowTab(host){
     '<label class="flow-trace" title="Also draws the jacks that have no cable yet, on boxes that already have cables"><input type="checkbox" data-flow-showall'+(ui.flowShowAll ? ' checked' : '')+' /> Show every jack</label>' +
     '<span class="flow-zoom"><button type="button" class="btn btn-sm btn-ghost" data-flow-zoom="out" aria-label="Zoom out">−</button><button type="button" class="btn btn-sm btn-ghost" data-flow-zoom="fit">Fit</button><button type="button" class="btn btn-sm btn-ghost" data-flow-zoom="one">100%</button><button type="button" class="btn btn-sm btn-ghost" data-flow-zoom="in" aria-label="Zoom in">+</button></span>' +
     (ro ? '' : '<button type="button" class="btn btn-sm" data-flow-types>Cable types…</button>') +
+    (function(){ var n = flowUnconnectedGear(m).length; return n ? '<button type="button" class="btn btn-sm" data-flow-unconn title="Pieces of gear that have no cables yet, so no box here">Unconnected gear ('+n+')</button>' : ''; })() +
     '<span class="clk-sum" id="flowSummary">'+m.nodes.length+(m.nodes.length === 1 ? ' box' : ' boxes')+' · '+total+(total === 1 ? ' cable' : ' cables')+(counts[""] ? ' · '+counts[""]+' untyped' : '')+'</span>' +
     '</div><div class="flow-chips">' + chips + '</div>' +
     (!ro && total && counts[""] === total && allTypes.length ? '<p class="flow-hint">None of these cables has a type yet. Click a box (or a cable) in the diagram, then choose a cable type in the Inspector.</p>' : '');
@@ -8868,20 +9075,155 @@ function flowTabClick(e){
   if(lk){
     var id = lk.getAttribute("data-flow-link");
     if(shift && !ui.flowFocus) flowToggleLinkInPlace(id);
-    else flowSelectLinks([id], shift, shift ? null : [id]);
+    else { if(!shift) ui.flowBox = null; flowSelectLinks([id], shift, shift ? null : [id]); }
     return;
   }
   var rowEl = t.closest("[data-flow-eps]");
-  if(rowEl){ flowSelectRow(rowEl.getAttribute("data-flow-eps").split(" ").filter(Boolean), shift); return; }
+  if(rowEl){
+    var rowNode = rowEl.closest("[data-flow-node]");
+    ui.flowBox = rowNode ? rowNode.getAttribute("data-flow-node") : null;
+    flowSelectRow(rowEl.getAttribute("data-flow-eps").split(" ").filter(Boolean), shift); return;
+  }
   var nodeEl = t.closest("[data-flow-node]");
   if(nodeEl){
     var nid = nodeEl.getAttribute("data-flow-node"), m = ui.flowModel, hidden = ui.flowHidden || {};
+    ui.flowBox = nid;
     var ids = m ? m.edges.filter(function(x){ return (x.a.id === nid || x.b.id === nid) && !hidden[x.link.ct || ""]; }).map(function(x){ return x.link.id; }) : [];
     if(shift){ ids.forEach(function(i){ ui.flowSel[i] = true; }); ui.flowFocus = null; renderGrid(); renderInspector(); }
     else flowSelectLinks(ids, false, null);
     return;
   }
-  if(t.closest("#flowScroll") && (Object.keys(ui.flowSel).length || ui.flowFocus || Object.keys(ui.flowRowSel).length)){ flowClearSelection(); renderGrid(); renderInspector(); }
+  if(t.closest("[data-flow-unconn]")){ openUnconnectedGear(); return; }
+  if(t.closest("#flowScroll") && (Object.keys(ui.flowSel).length || ui.flowFocus || Object.keys(ui.flowRowSel).length || ui.flowBox)){ flowClearSelection(); renderGrid(); renderInspector(); }
+}
+
+/* ---------- the gear / bay editor shown in the Inspector on the Diagram and Clock tabs ---------- */
+function flowBoxTarget(){
+  var id = ui.flowBox;
+  if(!id) return null;
+  var gh = findGear(id);
+  if(gh && gh.bay.type === "rack") return {kind:"gear", gear:gh.gear, bay:gh.bay};
+  var b = getBay(id);
+  return b ? {kind:"bay", bay:b} : null;
+}
+function clockBoxTarget(){
+  var gh = ui.clockBox ? findGear(ui.clockBox) : null;
+  return gh && gh.bay.type === "rack" ? {kind:"gear", gear:gh.gear, bay:gh.bay} : null;
+}
+// After an edit in the Inspector: redraw the tab beside it without touching the Inspector (so typing keeps its place).
+function boxEditorRefresh(ctx){
+  if(ctx === "clock") renderGrid();
+  else flowRefreshSvg();
+}
+function boxEditorClose(ctx){
+  if(ctx === "clock") ui.clockBox = null; else ui.flowBox = null;
+  renderGrid(); renderInspector();
+}
+// panelHost: where the channels / signal-flow panel goes (default: straight under the editor). The Diagram puts it
+// below the cable section, so cable type and Remove stay close to the top.
+function renderBoxEditor(host, t, ctx, panelHost){
+  if(t.kind === "gear") renderGearBoxEditor(host, t.gear, t.bay, ctx, panelHost);
+  else renderBayBoxEditor(host, t.bay, ctx, panelHost);
+}
+function renderGearBoxEditor(host, g, bay, ctx, panelHost){
+  var where = bay.name + (gearUText(bay, g) ? " · " + gearUText(bay, g) : "");
+  host.innerHTML =
+    '<div class="insp-bar flow-box-bar">' +
+    '<div class="field insp-id"><label>Gear</label><div class="insp-id-row"><h2>'+escapeHtml(where)+'</h2></div></div>' +
+    '<div class="field field-grow"><label for="boxGearName">Name</label><input type="text" id="boxGearName" value="'+escapeAttr(g.name)+'" placeholder="e.g. SSL Bus Compressor" maxlength="60" /></div>' +
+    '<div class="field field-grow"><label for="boxGearNotes">Notes</label><input type="text" id="boxGearNotes" value="'+escapeAttr(g.notes)+'" placeholder="Optional — model, cable run, anything worth remembering" /></div>' +
+    '<div class="field"><label for="boxGearGroup">Device group</label><div class="group-picker"><select id="boxGearGroup">'+groupOptionsHtml(g.groupId)+'</select></div></div>' +
+    '<div class="field"><label>Clock</label>'+clockRoleSegHtml(g.clock, "boxGearClock")+'</div>' +
+    patchbayForFieldHtml(g) +
+    '<div class="field"><label>Actions</label><div class="btn-row">' +
+      '<button class="btn btn-sm" id="boxPatchInBtn" type="button" title="Connect this piece’s channels to the next free jacks on an XLR or TRS patchbay and label them">Patch it in…</button>' +
+      '<button class="btn btn-sm btn-ghost" id="boxShowRackBtn" type="button" title="Go to this piece in its rack (to move or resize it)">Show in rack</button>' +
+      '<button class="btn btn-sm btn-ghost" id="boxCloseBtn" type="button">Close</button>' +
+    '</div></div></div>' + (panelHost ? '' : flowPanelHtml("gear", g.id));
+  if(panelHost) panelHost.innerHTML = flowPanelHtml("gear", g.id);
+  wireFlowPanel();
+  var nameIn = document.getElementById("boxGearName"), notesIn = document.getElementById("boxGearNotes");
+  nameIn.addEventListener("input", function(){ g.name = nameIn.value; markDirty(); boxEditorRefresh(ctx); });
+  notesIn.addEventListener("input", function(){ g.notes = notesIn.value; markDirty(); });
+  document.getElementById("boxGearGroup").addEventListener("change", function(e){ g.groupId = e.target.value || null; markDirty(); boxEditorRefresh(ctx); });
+  document.getElementById("boxGearClock").addEventListener("click", function(e){
+    var b = e.target.closest(".seg-btn"); if(!b) return;
+    setClockRole(g, b.getAttribute("data-clock"));
+  });
+  var bl = document.getElementById("gearBayLink");
+  if(bl) bl.addEventListener("change", function(){ g.bayId = bl.value || null; historyBreak(); markDirty(); renderAll(); });
+  var bo = document.getElementById("gearBayOpenBtn");
+  if(bo) bo.addEventListener("click", function(){ if(bayOfGear(g)) jumpToResult({kind:"bay", bayId:g.bayId}); });
+  document.getElementById("boxPatchInBtn").addEventListener("click", function(){ openPatchIn(g.id); });
+  document.getElementById("boxShowRackBtn").addEventListener("click", function(){ jumpToResult({kind:"gear", bayId:bay.id, itemId:g.id}); });
+  document.getElementById("boxCloseBtn").addEventListener("click", function(){ boxEditorClose(ctx); });
+}
+function renderBayBoxEditor(host, bay, ctx, panelHost){
+  var kind = bay.type === "trs" ? "TRS " + bay.size + "pt patchbay" : bay.type === "xlr" ? "XLR bay" : bay.type === "snake" ? "Snake" : bay.type === "chassis" ? "500 series chassis" : "Bay";
+  var loc = (bay.type === "xlr" || bay.type === "trs") ? bayLocation(bay) : null, portEp = null;
+  if(ctx === "flow"){
+    var rs = Object.keys(ui.flowRowSel || {});
+    if(rs.length === 1){ var e = getEndpoint(rs[0]); if(e && e.kind === "port" && e.bay.id === bay.id) portEp = e; }
+  }
+  host.innerHTML =
+    '<div class="insp-bar flow-box-bar">' +
+    '<div class="field insp-id"><label>'+escapeHtml(kind)+'</label><div class="insp-id-row"><h2>'+escapeHtml(bay.name)+'</h2></div></div>' +
+    '<div class="field field-grow"><label for="boxBayName">Name</label><input type="text" id="boxBayName" value="'+escapeAttr(bay.name)+'" maxlength="40" /></div>' +
+    (portEp ? '<div class="field field-grow"><label for="boxPortLabel">Label for '+escapeHtml(shortChan(portEp))+'</label><input type="text" id="boxPortLabel" value="'+escapeAttr(epTypedLabel(portEp))+'" placeholder="Name this jack" maxlength="60" /></div>' : '') +
+    (loc ? '<div class="field"><label>Mounted in</label><button type="button" class="btn btn-sm btn-ghost" id="boxBayLocBtn" title="Show this patchbay in its rack">'+escapeHtml(loc.text)+' ›</button></div>' : '') +
+    '<div class="field"><label>Actions</label><div class="btn-row">' +
+      '<button class="btn btn-sm btn-ghost" id="boxOpenBayBtn" type="button">Open this bay</button>' +
+      '<button class="btn btn-sm btn-ghost" id="boxCloseBtn" type="button">Close</button>' +
+    '</div></div></div>' + (portEp && !panelHost ? flowPanelHtml("port", portEp.id) : '');
+  if(portEp && panelHost) panelHost.innerHTML = flowPanelHtml("port", portEp.id);
+  if(portEp) wireFlowPanel();
+  var nameIn = document.getElementById("boxBayName");
+  nameIn.addEventListener("input", function(){
+    var nm = nameIn.value.trim(); if(!nm) return;
+    bay.name = nm; markDirty(); renderBayTabs(); boxEditorRefresh(ctx);
+  });
+  var pl = document.getElementById("boxPortLabel");
+  if(pl) pl.addEventListener("input", function(){ setEpLabel(portEp, pl.value); markDirty(); boxEditorRefresh(ctx); });
+  var lb = document.getElementById("boxBayLocBtn");
+  if(lb) lb.addEventListener("click", function(){ jumpToResult({kind:"gear", bayId:loc.rack.id, itemId:loc.gear.id}); });
+  document.getElementById("boxOpenBayBtn").addEventListener("click", function(){ jumpToResult({kind:"bay", bayId:bay.id}); });
+  document.getElementById("boxCloseBtn").addEventListener("click", function(){ boxEditorClose(ctx); });
+}
+// Rack pieces with no cables have no box in the Diagram, so this is the way to reach them from there.
+function flowUnconnectedGear(model){
+  var drawn = {};
+  (model ? model.nodes : []).forEach(function(n){ drawn[n.id] = true; });
+  var out = [];
+  state.bays.forEach(function(bay){
+    if(bay.type !== "rack") return;
+    bay.gear.forEach(function(g){ if(!drawn[g.id] && !bayOfGear(g)) out.push({gear:g, bay:bay}); });
+  });
+  return out;
+}
+function openUnconnectedGear(){
+  var list = flowUnconnectedGear(ui.flowModel);
+  if(!list.length){ showToast("Every piece of gear already has a cable.", "success"); return; }
+  var html = '<p class="insp-empty" style="padding:0;">These pieces have no cables yet, so they have no box in the Diagram. Pick one to edit it in the Inspector — set its inputs and outputs, then “Patch it in…” or “Connect range…”.</p><div class="lp-list">', lastBay = null;
+  list.forEach(function(it){
+    if(lastBay !== it.bay.id){ html += '<div class="lp-bay">'+escapeHtml(it.bay.name)+'</div>'; lastBay = it.bay.id; }
+    var g = it.gear;
+    html += '<button type="button" class="lp-item" data-pick-gear="'+escapeAttr(g.id)+'"><b>'+escapeHtml(gearDisplayName(g))+'</b><span>'+escapeHtml(gearUText(it.bay, g))+'</span><em>'+(g.ins || 0)+' in · '+(g.outs || 0)+' out</em></button>';
+  });
+  html += '</div>';
+  openDialog({
+    title: "Gear with no cables (" + list.length + ")",
+    width: 520,
+    bodyHtml: html,
+    buttons: [{label:"Close", cls:"btn-ghost"}],
+    onOpen: function(root){
+      root.addEventListener("click", function(e){
+        var b = e.target.closest("[data-pick-gear]"); if(!b) return;
+        ui.flowBox = b.getAttribute("data-pick-gear");
+        ui.flowSel = {}; ui.flowRowSel = {}; ui.flowFocus = null;
+        closeDialog(); renderGrid(); renderInspector();
+      });
+    }
+  });
 }
 function flowTabPointerDown(e){
   if(e.button !== 0 || ui.readOnly || !state.diagram || state.diagram.mode !== "manual") return;
@@ -8917,9 +9259,15 @@ function flowTabPointerDown(e){
   document.addEventListener("pointerup", up);
 }
 function renderFlowInspector(host){
+  var t = flowBoxTarget();
+  host.innerHTML = '<div id="flowBoxHost"></div><div id="flowCableHost"></div><div id="flowChanHost"></div>';
+  if(t) renderBoxEditor(document.getElementById("flowBoxHost"), t, "flow", document.getElementById("flowChanHost"));
+  renderFlowCableInspector(document.getElementById("flowCableHost"), !!t);
+}
+function renderFlowCableInspector(host, hasBox){
   var all = linkList(), ids = Object.keys(ui.flowSel || {}).filter(function(id){ return all.some(function(l){ return l.id === id; }); });
   if(!ids.length){
-    host.innerHTML = '<div class="insp-bar"><p class="insp-empty">Click a cable, or a port row, to follow it from start to finish. Click a box title to select all of its cables. Shift-click (or Cmd/Ctrl-click) adds more. Then choose a cable type here — or use “Cable types…” to edit the list.</p></div>';
+    host.innerHTML = hasBox ? '' : '<div class="insp-bar"><p class="insp-empty">Click a cable, or a port row, to follow it from start to finish. Click a box to edit it here and select all of its cables. Shift-click (or Cmd/Ctrl-click) adds more. Then choose a cable type here — or use “Cable types…” to edit the list.</p></div>';
     return;
   }
   var links = ids.map(function(id){ return all.filter(function(l){ return l.id === id; })[0]; });
