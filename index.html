@@ -3,7 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Patch·Configurator v5.6 BETA</title>
+<title>Patch·Configurator v5.7 BETA</title>
+<meta name="claude:search" content="Patch·Configurator is a patchbay and studio-rack labelling tool with tabs for XLR bays, TRS patchbays, racks, 500 series chassis, snakes, a clock map and a signal-flow diagram. You label jacks, place gear, draw cables between ports and export pictures, CSV lists and shareable links. Dark, studio-style interface; similar to a patch sheet or signal-flow chart maker.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <style>
   :root{
@@ -601,6 +602,21 @@
   .flow-sw{width:14px; height:4px; border-radius:2px; display:inline-block;}
   .flow-scroll{overflow:auto; max-height:calc(100vh - 330px); min-height:300px; border:1px solid var(--border); border-radius:var(--radius-sm); background:#24272A;}
   #flowSvg{display:block;}
+  .type-row{display:flex; gap:6px; align-items:center;}
+  .type-row input{flex:1; min-width:0;}
+  .at-table{width:100%; border-collapse:collapse; font-size:13px;}
+  .at-table th{font-family:var(--font-mono); font-size:10px; letter-spacing:.08em; text-transform:uppercase; color:var(--ink-faint); text-align:left; padding:4px 6px;}
+  .at-table td{padding:3px 6px; vertical-align:middle;}
+  .at-table input{width:100%;}
+  .at-wrap{max-height:52vh; overflow:auto; border:1px solid var(--border); border-radius:var(--radius-md);}
+  .at-rack td{background:var(--surface-2); font-weight:700; padding:5px 6px;}
+  .fx-sw{width:12px; height:12px; border-radius:3px; display:inline-block; flex:none;}
+  .fx-sub{color:var(--ink-faint); font-size:11.5px; margin-left:6px;}
+  .fx-filter{width:100%; margin-bottom:6px;}
+  .exp-opt.is-off{opacity:.55;}
+  .fx-info{margin:0; padding:8px 10px; background:var(--accent-soft); border-radius:var(--radius-sm); font-size:13px; color:var(--ink); margin-bottom:10px;}
+  .fx-info.is-bad{background:var(--danger-soft);}
+  .exp-opts.fx-scopes{display:grid; grid-template-columns:1fr 1fr; gap:6px 14px;}
   .flow-node{cursor:pointer;}
   body.flow-manual .flow-node{cursor:grab;}
   .flow-hit{cursor:pointer;}
@@ -795,7 +811,7 @@
     <div class="topbar-left">
       <div class="brand">
         <span class="eyebrow">Carter's Studio Tools <span class="beta-badge" id="betaBadge" hidden title="Beta build: saves to its own storage, separate from your stable projects">Beta</span></span>
-        <span class="brand-mark">Patch<span>·</span>Configurator v5.6</span>
+        <span class="brand-mark">Patch<span>·</span>Configurator v5.7</span>
       </div>
       <div class="menu-wrap">
         <button class="btn btn-sm project-btn" id="projectBtn" type="button" aria-haspopup="true" aria-expanded="false" title="Projects"><span class="project-name" id="projectName">Project</span><span class="project-caret">▾</span></button>
@@ -1540,6 +1556,21 @@ function clampGearHeight(h){
   h = Math.round(Number(h));
   return GEAR_HEIGHTS.indexOf(h) !== -1 ? h : 1;
 }
+var DEFAULT_GEAR_TYPES = ["Preamp", "Compressor", "EQ", "Channel strip", "Converter", "Interface", "Effects", "Synth / keys", "Monitor controller", "Clock", "Patchbay", "Other"];
+function cleanGearType(v){ return String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, 30); }
+// the types offered when typing: the built-in ones plus every type already used in this project
+function gearTypeNames(){
+  var seen = {}, out = [];
+  function add(n){ n = cleanGearType(n); if(!n || seen[n.toLowerCase()]) return; seen[n.toLowerCase()] = true; out.push(n); }
+  DEFAULT_GEAR_TYPES.forEach(add);
+  var used = [];
+  state.bays.forEach(function(b){ if(b.type === "rack") (b.gear || []).forEach(function(g){ if(g.gtype) used.push(cleanGearType(g.gtype)); }); });
+  used.sort(function(a, b){ return a.toLowerCase().localeCompare(b.toLowerCase()); }).forEach(add);
+  return out;
+}
+function gearTypeListHtml(id){
+  return '<datalist id="' + id + '">' + gearTypeNames().map(function(n){ return '<option value="' + escapeAttr(n) + '"></option>'; }).join("") + '</datalist>';
+}
 function makeGear(name, notes, heightU, width){
   var w = width === "half" ? "half" : "full";
   return {
@@ -1549,6 +1580,7 @@ function makeGear(name, notes, heightU, width){
     heightU: clampGearHeight(heightU),
     width: w,
     groupId: null,
+    gtype: "",                        // what kind of piece it is (Preamp, Compressor…), for filtering the diagram export
     topU: 0,                          // row the piece starts on (0 = top of the rack)
     side: w === "half" ? "left" : "full",
     photoId: null,                    // the user's photo of the front panel (see "gear photos")
@@ -1920,7 +1952,7 @@ function moveGearsToSlot(fromRackId, gearIds, toRackId, placements){
 var GEAR_CLIP_PREFIX = "patchsheet-gear:";
 var GEAR_CLIPBOARD = []; // in-app fallback, in case the system clipboard is unavailable
 function gearToClip(g){
-  return {name:g.name, notes:g.notes, heightU:g.heightU, width:g.width, groupId:g.groupId || null,
+  return {name:g.name, notes:g.notes, heightU:g.heightU, width:g.width, groupId:g.groupId || null, gtype:cleanGearType(g.gtype),
     photoId:g.photoId || null, photoX:g.photoX, photoY:g.photoY, photoFit:g.photoFit === "whole" ? "whole" : "fill",
     ins:g.ins || 0, outs:g.outs || 0, chLabels:Object.assign({}, g.chLabels || {}), chKinds:Object.assign({}, g.chKinds || {})};
 }
@@ -1955,6 +1987,7 @@ function pasteGearIntoRack(rackId, items){
   var created = items.map(function(src){
     var g = makeGear(src.name, src.notes, chassis ? clampModuleSpan(src.heightU) : src.heightU, chassis ? "full" : src.width);
     g.groupId = (src.groupId && getGroup(src.groupId)) ? src.groupId : null;
+    g.gtype = chassis ? "" : cleanGearType(src.gtype);
     g.photoId = validPhotoId(src.photoId) ? src.photoId : null;
     g.photoX = clampPct(src.photoX); g.photoY = clampPct(src.photoY);
     g.photoFit = src.photoFit === "whole" ? "whole" : "fill";
@@ -2063,6 +2096,7 @@ function normalizeState(raw){
           heightU: isChassis ? clampModuleSpan(g && g.heightU) : clampGearHeight(g && g.heightU),
           width: (!isChassis && g && g.width === "half") ? "half" : "full",
           groupId: (g && g.groupId && groupIds[g.groupId]) ? g.groupId : null,
+          gtype: (!isChassis && g) ? cleanGearType(g.gtype) : "",
           topU: (g && typeof g.topU === "number") ? g.topU : null,   // older files have no positions
           side: (g && g.side === "right") ? "right" : "left",
           photoId: (g && validPhotoId(g.photoId)) ? g.photoId : null,
@@ -3975,6 +4009,8 @@ function renderGearInspector(host, bay){
     '<div class="field field-grow"><label for="gearNotesInput">Notes</label><input type="text" id="gearNotesInput" value="'+escapeAttr(g.notes)+'" placeholder="Optional — model, cable run, anything worth remembering" /></div>' +
     '<div class="field"><label for="gearGroupSelect">Device group</label>' +
       '<div class="group-picker"><select id="gearGroupSelect">'+groupOptionsHtml(g.groupId)+'</select></div></div>' +
+    (chassis ? '' : '<div class="field"><label for="gearTypeInput">Type</label><div class="type-row"><input type="text" id="gearTypeInput" value="'+escapeAttr(g.gtype || "")+'" maxlength="30" list="gearTypeList" autocomplete="off" placeholder="e.g. Preamp" />'+gearTypeListHtml("gearTypeList")+
+      '<button type="button" class="btn btn-sm btn-ghost" id="gearTypeAssignBtn" title="Set the type of every piece of gear in one list">All gear…</button></div></div>') +
     (chassis ? '<div class="field"><label>Width</label>'+gearHeightSegHtml(g.heightU, "gearSpanSeg", true)+'</div>' : '<div class="field"><label>Width</label>'+gearWidthSegHtml(g.width, "gearWidthSeg")+'</div>') +
     (chassis ? '' : '<div class="field"><label>Clock</label>'+clockRoleSegHtml(g.clock, "gearClockSeg")+'</div>') +
     (chassis ? '' : patchbayForFieldHtml(g)) +
@@ -4037,6 +4073,12 @@ function renderGearInspector(host, bay){
   document.getElementById("gearGroupSelect").addEventListener("change", function(e){
     g.groupId = e.target.value || null; renderGearInGrid(g); markDirty();
   });
+  var typeIn = document.getElementById("gearTypeInput");
+  if(typeIn){
+    typeIn.addEventListener("input", function(){ g.gtype = typeIn.value.slice(0, 30); markDirty(); });
+    typeIn.addEventListener("change", function(){ g.gtype = cleanGearType(typeIn.value); markDirty(); });
+    document.getElementById("gearTypeAssignBtn").addEventListener("click", function(){ openAssignTypesDialog(); });
+  }
   var bayLinkSel = document.getElementById("gearBayLink");
   if(bayLinkSel) bayLinkSel.addEventListener("change", function(){
     g.bayId = bayLinkSel.value || null;
@@ -5338,9 +5380,7 @@ function renderMenus(){
     '<div class="menu-label">Pictures</div>' +
     '<button type="button" data-act="export-pictures">Bays, racks &amp; master sheet…</button>' +
     (sec === "flow" ? '<div class="menu-label">Signal flow diagram</div>' +
-      '<button type="button" data-act="export-diagram-png">Image — PNG</button>' +
-      '<button type="button" data-act="export-diagram-jpg">Image — JPG</button>' +
-      '<button type="button" data-act="export-diagram-svg">Vector — SVG</button>' +
+      '<button type="button" data-act="export-diagram">Picture — PNG, JPG or SVG…</button>' +
       '<button type="button" data-act="export-cable-list">Cable list — CSV</button>' +
       '<button type="button" data-act="export-cable-totals">Cable totals — CSV</button>' : '') +
     (sec === "clock" ? '<div class="menu-label">Clock map</div>' +
@@ -5437,6 +5477,7 @@ function wireMenus(){
     if(act==="export-json") exportProjectJSON();
     if(act==="export-csv") exportLabelsCSV();
     if(act==="export-flow-csv") exportSignalFlowCSV();
+    if(act==="export-diagram") openExportDiagramDialog();
     if(act==="export-diagram-png") flowRasterize("png");
     if(act==="export-diagram-jpg") flowRasterize("jpg");
     if(act==="export-diagram-svg") flowExportSvg();
@@ -6059,7 +6100,7 @@ function knownGearNames(type){
       var key = String(g.name || "").trim().toLowerCase();
       if(!key) return;
       if(!map[key]){ order.push(key); }
-      map[key] = { name: String(g.name).trim(), heightU: g.heightU, width: g.width, ins: g.ins || 0, outs: g.outs || 0 };
+      map[key] = { name: String(g.name).trim(), heightU: g.heightU, width: g.width, ins: g.ins || 0, outs: g.outs || 0, gtype: cleanGearType(g.gtype) };
     });
   });
   return order.sort().map(function(k){ return map[k]; });
@@ -6088,7 +6129,9 @@ function renderAddGearModal(){
               '<div class="field"><label>Width</label>'+gearWidthSegHtml(chosenWidth, "addGearWidthSeg")+'</div>' +
               '<div class="field"><label>Channels <span style="text-transform:none;letter-spacing:0;">(optional — for signal-flow links)</span></label><div class="chan-row">' +
                 '<label>Inputs <input type="number" id="addGearIns" min="0" max="'+MAX_GEAR_CH+'" value="0" /></label>' +
-                '<label>Outputs <input type="number" id="addGearOuts" min="0" max="'+MAX_GEAR_CH+'" value="0" /></label></div></div>') +
+                '<label>Outputs <input type="number" id="addGearOuts" min="0" max="'+MAX_GEAR_CH+'" value="0" /></label></div></div>' +
+              '<div class="field field-grow"><label for="addGearType">Type <span style="text-transform:none;letter-spacing:0;">(optional — Preamp, Compressor… used to filter the diagram export)</span></label>' +
+                '<input type="text" id="addGearType" maxlength="30" list="addGearTypeList" autocomplete="off" placeholder="e.g. Preamp" />'+gearTypeListHtml("addGearTypeList")+'</div>') +
           (!chassis && patchInBays().length && !ui.readOnly ? '<label class="cr-check"><input type="checkbox" id="addGearPatch"'+(ui.patchAfterAdd !== false ? ' checked' : '')+' /> Then choose where to patch it in (when it has inputs or outputs)</label>' : '') +
           '<p class="insp-empty" style="padding:0;">'+(at ? (chassis ? 'Placing it in slot '+(at.topU+1)+' where you double-clicked · ' : 'Placing it at U'+(at.topU+1)+' where you double-clicked · ') : '')+unitText(rack, rackFreeU(rack))+' free in this '+(chassis ? 'chassis' : 'rack')+'</p>' +
           '<div class="btn-row"><button type="button" class="btn btn-primary btn-sm" id="createGearBtn">'+(chassis ? 'Add to chassis' : 'Add to rack')+'</button>' +
@@ -6124,14 +6167,18 @@ function renderAddGearModal(){
     var hit = known.filter(function(k){ return k.name.toLowerCase() === key; })[0];
     if(!hit) return;
     chosenHeight = hit.heightU; chosenWidth = hit.width; paintHeight(); paintWidth();
-    if(!chassis){ document.getElementById("addGearIns").value = hit.ins; document.getElementById("addGearOuts").value = hit.outs; }
+    if(!chassis){
+      document.getElementById("addGearIns").value = hit.ins; document.getElementById("addGearOuts").value = hit.outs;
+      var tIn = document.getElementById("addGearType"); if(tIn && !tIn.value.trim() && hit.gtype) tIn.value = hit.gtype;
+    }
   });
   function commit(){
     var g = addGearToRack(rack.id, nameInput.value, "", chosenHeight, chosenWidth, at);
     if(!g) return;
     if(!chassis){
       g.ins = clampChannels(document.getElementById("addGearIns").value); g.outs = clampChannels(document.getElementById("addGearOuts").value);
-      if(g.ins || g.outs) markDirty();
+      g.gtype = cleanGearType(document.getElementById("addGearType").value);
+      if(g.ins || g.outs || g.gtype) markDirty();
     }
     var patchChk = document.getElementById("addGearPatch"), wantPatch = !!(patchChk && patchChk.checked);
     if(patchChk) ui.patchAfterAdd = wantPatch;
@@ -6158,7 +6205,7 @@ function loadGearLib(){
         return {id:String(it.id), kind:mod ? "module" : "rack", name:it.name.slice(0,60), notes:typeof it.notes === "string" ? it.notes : "",
           heightU:mod ? clampModuleSpan(it.heightU) : clampGearHeight(it.heightU), width:(!mod && it.width === "half") ? "half" : "full",
           photoId:validPhotoId(it.photoId) ? it.photoId : null, photoX:clampPct(it.photoX), photoY:clampPct(it.photoY), photoFit:it.photoFit === "whole" ? "whole" : "fill",
-          ins:mod ? 0 : clampChannels(it.ins), outs:mod ? 0 : clampChannels(it.outs)};
+          ins:mod ? 0 : clampChannels(it.ins), outs:mod ? 0 : clampChannels(it.outs), gtype:mod ? "" : cleanGearType(it.gtype)};
       });
     }
   }catch(e){ /* ignore */ }
@@ -6186,6 +6233,7 @@ function saveGearToLibrary(g, opts){
   entry.photoId = g.photoId || null; entry.photoX = clampPct(g.photoX); entry.photoY = clampPct(g.photoY);
   entry.photoFit = g.photoFit === "whole" ? "whole" : "fill";
   entry.ins = kind === "module" ? 0 : clampChannels(g.ins); entry.outs = kind === "module" ? 0 : clampChannels(g.outs);
+  entry.gtype = kind === "module" ? "" : cleanGearType(g.gtype);
   if(!existing) items.push(entry);
   if(!saveGearLib(items)) return null;
   if(!opts.quiet) showToast(existing ? "Updated “" + name + "” in your gear library." : "Saved “" + name + "” to your gear library.", "success");
@@ -6243,7 +6291,7 @@ function addLibraryEntryToRack(entry, rackId, at){
   g.photoId = hasPhoto(entry.photoId) || validPhotoId(entry.photoId) ? entry.photoId : null;
   g.photoX = clampPct(entry.photoX); g.photoY = clampPct(entry.photoY);
   g.photoFit = entry.photoFit === "whole" ? "whole" : "fill";
-  if(!chassis){ g.ins = clampChannels(entry.ins); g.outs = clampChannels(entry.outs); }
+  if(!chassis){ g.ins = clampChannels(entry.ins); g.outs = clampChannels(entry.outs); g.gtype = cleanGearType(entry.gtype); }
   ui.activeBay[(getBay(rackId) || {type:"rack"}).type] = rackId;
   ui.selection = [g.id]; ui.anchor = g.id;
   markDirty();
@@ -7729,6 +7777,7 @@ function compactForShare(st){
       if(!g.ins) delete g.ins;
       if(!g.outs) delete g.outs;
       if(!g.clock) delete g.clock;
+      if(!g.gtype) delete g.gtype;
       if(!g.chLabels || !Object.keys(g.chLabels).length) delete g.chLabels;
       if(!g.chKinds || !Object.keys(g.chKinds).length) delete g.chKinds;
     });
@@ -8624,7 +8673,7 @@ function flowBuildGraph(showAll){
         for(i = 1; i <= (g.outs || 0); i++){ var oid = gearChId(g.id, "out", i); if(want(oid)) outs.push(getEndpoint(oid)); }
         if(!ins.length && !outs.length) return;
         var grp = g.groupId ? getGroup(g.groupId) : null;
-        var n = {id:g.id, kind:"gear", title:gearDisplayName(g), sub:bay.name + (bayOfGear(g) ? " · same unit as " + bayOfGear(g).name : ""), color:grp ? grp.color : null, w:FLOW.W_GEAR, rows:[]};
+        var n = {id:g.id, kind:"gear", title:gearDisplayName(g), sub:bay.name + (bayOfGear(g) ? " · same unit as " + bayOfGear(g).name : ""), color:grp ? grp.color : null, w:FLOW.W_GEAR, rows:[], gtype:cleanGearType(g.gtype), gid:g.groupId || ""};
         for(var r = 0; r < Math.max(ins.length, outs.length); r++){
           var le = ins[r] || null, re = outs[r] || null;
           n.rows.push({l:le, r:re, ll:le ? (epTypedLabel(le) || ("In " + le.n)) : "", rl:re ? (epTypedLabel(re) || ("Out " + re.n)) : ""});
@@ -8642,7 +8691,7 @@ function flowBuildGraph(showAll){
         var mod = moduleAtSlot(bay, sn), typed = (oe && epTypedLabel(oe)) || (ie && epTypedLabel(ie)) || "";
         rows.push({l:wi ? ie : null, r:wo ? oe : null, label:"S" + sn + (mod && mod.name ? " " + mod.name : "") + (typed ? " · " + typed : "")});
       }
-      if(rows.length) addNode({id:bay.id, kind:"bay", title:bay.name, sub:bay.slots + " slot 500 series", color:null, w:FLOW.W_CHASSIS, rows:rows});
+      if(rows.length) addNode({id:bay.id, kind:"bay", title:bay.name, sub:bay.slots + " slot 500 series", color:null, w:FLOW.W_CHASSIS, rows:rows, gtype:"", gid:""});
     } else {
       var prow = [];
       boxUsed = bay.ports.some(function(p){ return !!used[p.id]; });
@@ -8654,7 +8703,7 @@ function flowBuildGraph(showAll){
       });
       if(prow.length){
         var loc = bayLocation(bay), locGrp = loc && loc.gear.groupId ? getGroup(loc.gear.groupId) : null;
-        addNode({id:bay.id, kind:"bay", title:bay.name, sub:(bay.type === "trs" ? "TRS " + bay.size + "pt patchbay" : bay.type === "snake" ? "Snake" : "XLR bay") + (loc ? " · " + loc.text : ""), color:locGrp ? locGrp.color : null, w:FLOW.W_BAY, rows:prow});
+        addNode({id:bay.id, kind:"bay", title:bay.name, sub:(bay.type === "trs" ? "TRS " + bay.size + "pt patchbay" : bay.type === "snake" ? "Snake" : "XLR bay") + (loc ? " · " + loc.text : ""), color:locGrp ? locGrp.color : null, w:FLOW.W_BAY, rows:prow, gtype:loc ? cleanGearType(loc.gear.gtype) : "", gid:loc && loc.gear.groupId ? loc.gear.groupId : ""});
       }
     }
   });
@@ -8768,9 +8817,11 @@ function flowFinishRoutes(nodes, edges){
     e.pts = pts.filter(function(p, k){ return k === 0 || p[0] !== pts[k - 1][0] || p[1] !== pts[k - 1][1]; });
   });
 }
-function flowModel(){
-  var g = flowBuildGraph(!!ui.flowShowAll), nodes = g.nodes, edges = g.edges;
-  var mode = (state.diagram && state.diagram.mode === "manual") ? "manual" : "auto";
+// opts.graph: a ready-made (filtered) graph to lay out; opts.repack: ignore hand-placed positions
+function flowModel(opts){
+  opts = opts || {};
+  var g = opts.graph || flowBuildGraph(!!ui.flowShowAll), nodes = g.nodes, edges = g.edges;
+  var mode = (state.diagram && state.diagram.mode === "manual" && !opts.repack) ? "manual" : "auto";
   flowLayoutAuto(nodes, edges);
   var autoPos = {};
   nodes.forEach(function(nd){ autoPos[nd.id] = {x:nd.x, y:nd.y}; });
@@ -8829,9 +8880,9 @@ function flowSvg(model, opts){
   nodes.forEach(function(nd){ ext(nd.x, nd.y); ext(nd.x + nd.w, nd.y + nd.h); });
   edges.forEach(function(e){ e.pts.forEach(function(p){ ext(p[0], p[1]); }); });
   if(minX === Infinity){ minX = 0; minY = 0; maxX = 400; maxY = 160; }
-  var PAD = 40, hidden = ui.flowHidden || {};
+  var PAD = 40, hidden = opts.hidden || ui.flowHidden || {};
   var vis = edges.filter(function(e){ return !hidden[e.link.ct || ""]; });
-  var legend = [], titleH = 0;
+  var legend = [], titleH = 0, fOff = (exp && opts.label) ? 16 : 0, anyCtx = exp && nodes.some(function(nd){ return nd.ctx; });
   if(exp){
     var counts = {};
     vis.forEach(function(e){ var k = e.link.ct || ""; counts[k] = (counts[k] || 0) + 1; });
@@ -8847,7 +8898,7 @@ function flowSvg(model, opts){
       if(lx + w > vbW - PAD * 2 && lx > 0){ lx = 0; ly += 22; }
       legendRows.push({it:it, x:lx, y:ly}); lx += w + 14;
     });
-    titleH = 86 + ly + (legend.length ? 22 : 0);
+    titleH = 86 + fOff + ly + (legend.length ? 22 : 0);
   }
   var vbX = minX - PAD, vbY = minY - PAD - titleH, vbH = (maxY - minY) + PAD * 2 + titleH;
   var pathSet = (!exp && ui.flowFocus) ? flowPathSet(ui.flowFocus) : null, sel = exp ? {} : (ui.flowSel || {}), rowSel = exp ? {} : (ui.flowRowSel || {});
@@ -8858,8 +8909,10 @@ function flowSvg(model, opts){
     s += '<text x="'+(vbX + PAD)+'" y="'+(vbY + 50)+'" font-family="Big Shoulders Display, Arial Narrow, Arial, sans-serif" font-weight="800" font-size="34" fill="#4FC79A">SIGNAL FLOW</text>';
     var dateStr = new Date().toLocaleDateString(undefined, {year:"numeric", month:"short", day:"numeric"});
     s += '<text x="'+(vbX + PAD)+'" y="'+(vbY + 70)+'" font-family="'+MONO+'" font-size="11" fill="#9BA2A0">'+escapeHtml(String(state.name || "Patch sheet").toUpperCase())+'   ·   '+vis.length+' CABLES   ·   EXPORTED '+escapeHtml(dateStr.toUpperCase())+'</text>';
+    if(opts.label) s += '<text x="'+(vbX + PAD)+'" y="'+(vbY + 90)+'" font-family="'+MONO+'" font-size="11" fill="#4FC79A">'+escapeHtml(fTrunc(opts.label, anyCtx ? 70 : 110))+'</text>';
+    if(anyCtx) s += '<text x="'+(vbX + vbW - PAD)+'" y="'+(vbY + 90)+'" text-anchor="end" font-family="'+MONO+'" font-size="10" fill="#9BA2A0">DIMMED = CONNECTED, NOT SELECTED</text>';
     legendRows.forEach(function(r){
-      var x = vbX + PAD + r.x, y = vbY + 96 + r.y;
+      var x = vbX + PAD + r.x, y = vbY + 96 + fOff + r.y;
       s += '<line x1="'+x+'" y1="'+y+'" x2="'+(x + 24)+'" y2="'+y+'" stroke="'+r.it.color+'" stroke-width="3" stroke-linecap="round"/>' +
         '<text x="'+(x + 32)+'" y="'+(y + 4)+'" font-family="'+FONT+'" font-size="12" fill="#ECEFED">'+escapeHtml(r.it.name)+' · '+r.it.n+'</text>';
     });
@@ -8881,7 +8934,7 @@ function flowSvg(model, opts){
     if(!outColor[e.link.from]) outColor[e.link.from] = cableColor(e.link);
   });
   nodes.forEach(function(nd){
-    s += '<g' + (exp ? '' : ' class="flow-node" data-flow-node="'+escapeAttr(nd.id)+'"') + '>';
+    s += '<g' + (nd.ctx ? ' opacity=".45"' : '') + (exp ? '' : ' class="flow-node" data-flow-node="'+escapeAttr(nd.id)+'"') + '>';
     if(!exp) s += '<title>' + escapeHtml(nd.title + " — " + nd.sub) + '</title>';
     s += '<rect x="'+nd.x+'" y="'+nd.y+'" width="'+nd.w+'" height="'+nd.h+'" rx="6" fill="#2E3134" stroke="#454A4D"/>' +
       '<rect x="'+nd.x+'" y="'+nd.y+'" width="5" height="'+nd.h+'" rx="2" fill="'+(nd.color || "#5E6567")+'"/>' +
@@ -9028,6 +9081,7 @@ function renderFlowTab(host){
     '<label class="flow-trace" title="Also draws the jacks that have no cable yet, on boxes that already have cables"><input type="checkbox" data-flow-showall'+(ui.flowShowAll ? ' checked' : '')+' /> Show every jack</label>' +
     '<span class="flow-zoom"><button type="button" class="btn btn-sm btn-ghost" data-flow-zoom="out" aria-label="Zoom out">−</button><button type="button" class="btn btn-sm btn-ghost" data-flow-zoom="fit">Fit</button><button type="button" class="btn btn-sm btn-ghost" data-flow-zoom="one">100%</button><button type="button" class="btn btn-sm btn-ghost" data-flow-zoom="in" aria-label="Zoom in">+</button></span>' +
     (ro ? '' : '<button type="button" class="btn btn-sm" data-flow-types>Cable types…</button>') +
+    '<button type="button" class="btn btn-sm" data-flow-export title="Export the diagram as a picture, or just part of it — by gear type, device group, cable type or piece">Export…</button>' +
     (function(){ var n = flowUnconnectedGear(m).length; return n ? '<button type="button" class="btn btn-sm" data-flow-unconn title="Pieces of gear that have no cables yet, so no box here">Unconnected gear ('+n+')</button>' : ''; })() +
     '<span class="clk-sum" id="flowSummary">'+m.nodes.length+(m.nodes.length === 1 ? ' box' : ' boxes')+' · '+total+(total === 1 ? ' cable' : ' cables')+(counts[""] ? ' · '+counts[""]+' untyped' : '')+'</span>' +
     '</div><div class="flow-chips">' + chips + '</div>' +
@@ -9094,6 +9148,7 @@ function flowTabClick(e){
     return;
   }
   if(t.closest("[data-flow-unconn]")){ openUnconnectedGear(); return; }
+  if(t.closest("[data-flow-export]")){ openExportDiagramDialog({scope: Object.keys(flowTraceIds()).length ? "trace" : "all"}); return; }
   if(t.closest("#flowScroll") && (Object.keys(ui.flowSel).length || ui.flowFocus || Object.keys(ui.flowRowSel).length || ui.flowBox)){ flowClearSelection(); renderGrid(); renderInspector(); }
 }
 
@@ -9133,6 +9188,7 @@ function renderGearBoxEditor(host, g, bay, ctx, panelHost){
     '<div class="field field-grow"><label for="boxGearName">Name</label><input type="text" id="boxGearName" value="'+escapeAttr(g.name)+'" placeholder="e.g. SSL Bus Compressor" maxlength="60" /></div>' +
     '<div class="field field-grow"><label for="boxGearNotes">Notes</label><input type="text" id="boxGearNotes" value="'+escapeAttr(g.notes)+'" placeholder="Optional — model, cable run, anything worth remembering" /></div>' +
     '<div class="field"><label for="boxGearGroup">Device group</label><div class="group-picker"><select id="boxGearGroup">'+groupOptionsHtml(g.groupId)+'</select></div></div>' +
+    '<div class="field"><label for="boxGearType">Type</label><input type="text" id="boxGearType" value="'+escapeAttr(g.gtype || "")+'" maxlength="30" list="boxGearTypeList" autocomplete="off" placeholder="e.g. Preamp" />'+gearTypeListHtml("boxGearTypeList")+'</div>' +
     '<div class="field"><label>Clock</label>'+clockRoleSegHtml(g.clock, "boxGearClock")+'</div>' +
     patchbayForFieldHtml(g) +
     '<div class="field"><label>Actions</label><div class="btn-row">' +
@@ -9146,6 +9202,9 @@ function renderGearBoxEditor(host, g, bay, ctx, panelHost){
   nameIn.addEventListener("input", function(){ g.name = nameIn.value; markDirty(); boxEditorRefresh(ctx); });
   notesIn.addEventListener("input", function(){ g.notes = notesIn.value; markDirty(); });
   document.getElementById("boxGearGroup").addEventListener("change", function(e){ g.groupId = e.target.value || null; markDirty(); boxEditorRefresh(ctx); });
+  var boxType = document.getElementById("boxGearType");
+  boxType.addEventListener("input", function(){ g.gtype = boxType.value.slice(0, 30); markDirty(); });
+  boxType.addEventListener("change", function(){ g.gtype = cleanGearType(boxType.value); markDirty(); });
   document.getElementById("boxGearClock").addEventListener("click", function(e){
     var b = e.target.closest(".seg-btn"); if(!b) return;
     setClockRole(g, b.getAttribute("data-clock"));
@@ -9299,32 +9358,377 @@ function renderFlowCableInspector(host, hasBox){
     renderAll();
   }, "Remove " + links.length + (links.length === 1 ? " cable?" : " cables?"));
 }
-function flowRasterize(format){
-  var m = flowModel();
-  if(!m.edges.length){ showToast("No connections to draw yet — link some ports first.", "error"); return; }
-  var out = flowSvg(m, {export:true});
-  var url = URL.createObjectURL(new Blob([out.svg], {type:"image/svg+xml;charset=utf-8"}));
-  var img = new Image();
-  img.onload = function(){
-    var sc = Math.min(2, 16000 / Math.max(out.w, out.h), Math.sqrt(100e6 / (out.w * out.h)));
-    var cv = document.createElement("canvas");
-    cv.width = Math.max(1, Math.round(out.w * sc)); cv.height = Math.max(1, Math.round(out.h * sc));
-    var cx = cv.getContext("2d");
-    cx.fillStyle = "#24272A"; cx.fillRect(0, 0, cv.width, cv.height);
-    cx.drawImage(img, 0, 0, cv.width, cv.height);
-    URL.revokeObjectURL(url);
-    cv.toBlob(function(blob){
-      if(!blob){ showToast("Couldn't render the diagram image.", "error"); return; }
-      saveFile("patch-sheet-signal-flow." + (format === "jpg" ? "jpg" : "png"), blob);
-    }, format === "jpg" ? "image/jpeg" : "image/png", 0.95);
-  };
-  img.onerror = function(){ URL.revokeObjectURL(url); showToast("Couldn't render the diagram image.", "error"); };
-  img.src = url;
+/* ---------- the Diagram export: choose what goes in ---------- */
+// What can be picked, counted from the whole diagram: gear types, device groups, cable types and single boxes.
+function flowNodeGroupKey(nd){ return nd.gid && getGroup(nd.gid) ? nd.gid : ""; }
+function flowFilterChoices(){
+  var g = flowBuildGraph(false), types = {}, tOrder = [], groups = {}, pieces = [], cables = {}, i;
+  g.nodes.forEach(function(nd){
+    var tk = (nd.gtype || "").toLowerCase();
+    if(!types[tk]){ types[tk] = {key:tk, name:nd.gtype || "(No type)", n:0}; tOrder.push(tk); }
+    types[tk].n++;
+    var gk = flowNodeGroupKey(nd);
+    if(!groups[gk]){ var gr = gk ? getGroup(gk) : null; groups[gk] = {key:gk, name:gr ? gr.name : "(No group)", color:gr ? gr.color : null, n:0}; }
+    groups[gk].n++;
+    pieces.push({key:nd.id, name:nd.title, sub:nd.sub, n:1});
+  });
+  g.edges.forEach(function(e){ var k = e.link.ct || ""; cables[k] = (cables[k] || 0) + 1; });
+  tOrder.sort(function(a, b){ return a === "" ? 1 : b === "" ? -1 : types[a].name.toLowerCase().localeCompare(types[b].name.toLowerCase()); });
+  var groupList = [];
+  state.groups.forEach(function(gr){ if(groups[gr.id]) groupList.push(groups[gr.id]); });
+  if(groups[""]) groupList.push(groups[""]);
+  var cableList = [];
+  (state.cableTypes || []).forEach(function(t){ if(cables[t.id]) cableList.push({key:t.id, name:t.name, color:t.color, n:cables[t.id]}); });
+  if(cables[""]) cableList.push({key:"", name:"Untyped", color:UNTYPED_COLOR, n:cables[""]});
+  pieces.sort(function(a, b){ return a.name.toLowerCase().localeCompare(b.name.toLowerCase()); });
+  return {types:tOrder.map(function(k){ return types[k]; }), groups:groupList, cables:cableList, pieces:pieces};
 }
-function flowExportSvg(){
-  var m = flowModel();
-  if(!m.edges.length){ showToast("No connections to draw yet — link some ports first.", "error"); return; }
-  saveFile("patch-sheet-signal-flow.svg", new Blob(['<?xml version="1.0" encoding="UTF-8"?>\n' + flowSvg(m, {export:true}).svg], {type:"image/svg+xml"}));
+// the cables of the path (or paths) lit up in the diagram, plus any cables selected with Shift
+function flowTraceIds(){
+  var ids = {}, sel = ui.flowSel || {};
+  if(ui.flowFocus){ var ps = flowPathSet(ui.flowFocus); if(ps) Object.keys(ps).forEach(function(k){ ids[k] = true; }); }
+  Object.keys(sel).forEach(function(k){ if(sel[k]) ids[k] = true; });
+  return ids;
+}
+// plan: {scope: all|type|group|cable|pieces|trace, picks:{key:true}, ctx, keep}. Returns a trimmed graph (no layout yet).
+function flowSubsetGraph(plan){
+  var scope = plan.scope || "all", picks = plan.picks || {}, chips = ui.flowHidden || {};
+  var g = flowBuildGraph(scope === "all" && !!ui.flowShowAll), nodes = g.nodes, edges = g.edges, chosen = null, keep;
+  if(scope === "all") keep = edges.filter(function(e){ return !chips[e.link.ct || ""]; });
+  else if(scope === "cable") keep = edges.filter(function(e){ return !!picks[e.link.ct || ""]; });
+  else if(scope === "trace"){ var ids = flowTraceIds(); keep = edges.filter(function(e){ return !!ids[e.link.id]; }); }
+  else {
+    chosen = {};
+    nodes.forEach(function(nd){
+      var k = scope === "type" ? (nd.gtype || "").toLowerCase() : scope === "group" ? flowNodeGroupKey(nd) : nd.id;
+      if(picks[k]) chosen[nd.id] = true;
+    });
+    keep = edges.filter(function(e){
+      if(chips[e.link.ct || ""]) return false;
+      var a = !!chosen[e.a.id], b = !!chosen[e.b.id];
+      return plan.ctx ? (a || b) : (a && b);
+    });
+  }
+  var touched = {};
+  keep.forEach(function(e){ touched[e.a.id] = true; touched[e.b.id] = true; e.ra._fx = true; e.rb._fx = true; });
+  var keepRows = scope === "all" && !!ui.flowShowAll;
+  var out = nodes.filter(function(nd){ return touched[nd.id]; });
+  out.forEach(function(nd, i){
+    nd.idx = i;
+    if(!keepRows) nd.rows = nd.rows.filter(function(r){ return r._fx; });
+    nd.rows.forEach(function(r, ri){ r.ri = ri; });
+    nd.h = FLOW.HEAD_H + Math.max(1, nd.rows.length) * FLOW.ROW_H + 8;
+    if(chosen && !chosen[nd.id]) nd.ctx = true;
+  });
+  return {nodes:out, edges:keep};
+}
+function flowExportNames(plan, ch){
+  var list = {type:ch.types, group:ch.groups, cable:ch.cables, pieces:ch.pieces}[plan.scope];
+  if(!list) return [];
+  return list.filter(function(x){ return !!(plan.picks || {})[x.key]; }).map(function(x){ return x.name; });
+}
+function flowExportLabel(plan, ch){
+  if(plan.scope === "trace") return "CURRENT TRACE";
+  var head = {type:"TYPE", group:"GROUP", cable:"CABLES", pieces:"PIECES"}[plan.scope];
+  if(!head) return "";
+  return head + ": " + flowExportNames(plan, ch).join(", ").toUpperCase();
+}
+// Builds the picture for one plan, or null when it has no cables. Everything with no cable types switched off is drawn
+// exactly as the diagram is arranged; any narrower choice is trimmed, then packed closer together.
+function flowExportBuild(plan, ch){
+  var scope = plan.scope || "all";
+  var anyHidden = Object.keys(ui.flowHidden || {}).some(function(k){ return ui.flowHidden[k]; });
+  if(scope === "all" && !anyHidden){
+    var m = flowModel();
+    if(!m.edges.length) return null;
+    return {out:flowSvg(m, {export:true}), nodes:m.nodes.length, cables:m.edges.length};
+  }
+  var sub = flowSubsetGraph(plan);
+  if(!sub.edges.length) return null;
+  var m2 = flowModel({graph:sub, repack:!plan.keep});
+  var label = scope === "all" ? "" : flowExportLabel(plan, ch || flowFilterChoices());
+  return {out:flowSvg(m2, {export:true, hidden:{}, label:label}), nodes:m2.nodes.length, cables:m2.edges.length};
+}
+function flowSvgBlob(out, format){
+  return new Promise(function(resolve, reject){
+    var url = URL.createObjectURL(new Blob([out.svg], {type:"image/svg+xml;charset=utf-8"}));
+    var img = new Image();
+    img.onload = function(){
+      var sc = Math.min(2, 16000 / Math.max(out.w, out.h), Math.sqrt(100e6 / (out.w * out.h)));
+      var cv = document.createElement("canvas");
+      cv.width = Math.max(1, Math.round(out.w * sc)); cv.height = Math.max(1, Math.round(out.h * sc));
+      var cx = cv.getContext("2d");
+      cx.fillStyle = "#24272A"; cx.fillRect(0, 0, cv.width, cv.height);
+      cx.drawImage(img, 0, 0, cv.width, cv.height);
+      URL.revokeObjectURL(url);
+      cv.toBlob(function(blob){
+        if(!blob) reject(new Error("Couldn't render the diagram image."));
+        else resolve(blob);
+      }, format === "jpg" ? "image/jpeg" : "image/png", 0.95);
+    };
+    img.onerror = function(){ URL.revokeObjectURL(url); reject(new Error("Couldn't render the diagram image.")); };
+    img.src = url;
+  });
+}
+function flowRasterize(format, plan){
+  var b = flowExportBuild(plan || {scope:"all"});
+  if(!b){ showToast("No connections to draw yet — link some ports first.", "error"); return; }
+  flowSvgBlob(b.out, format).then(function(blob){
+    saveFile("patch-sheet-signal-flow." + (format === "jpg" ? "jpg" : "png"), blob);
+  }).catch(function(err){ showToast(err && err.message ? err.message : "Couldn't render the diagram image.", "error"); });
+}
+function flowExportSvg(plan){
+  var b = flowExportBuild(plan || {scope:"all"});
+  if(!b){ showToast("No connections to draw yet — link some ports first.", "error"); return; }
+  saveFile("patch-sheet-signal-flow.svg", new Blob(['<?xml version="1.0" encoding="UTF-8"?>\n' + b.out.svg], {type:"image/svg+xml"}));
+}
+// Draws and saves the chosen picture, or (split) one picture per ticked item in a .zip.
+function flowRunExport(plan, format, split, ch){
+  ch = ch || flowFilterChoices();
+  var ext = format === "jpg" ? "jpg" : format === "svg" ? "svg" : "png", base = "patch-sheet-signal-flow", items = [];
+  var listFor = {type:ch.types, group:ch.groups, cable:ch.cables, pieces:ch.pieces}[plan.scope];
+  if(split && listFor){
+    listFor.filter(function(x){ return !!(plan.picks || {})[x.key]; }).forEach(function(x){
+      var pk = {}; pk[x.key] = true;
+      items.push({plan:{scope:plan.scope, picks:pk, ctx:plan.ctx, keep:plan.keep}, name:x.name});
+    });
+  } else items.push({plan:plan, name:null});
+  function render(it){
+    var b = flowExportBuild(it.plan, ch);
+    if(!b) return Promise.resolve(null);
+    if(ext === "svg") return Promise.resolve(new Blob(['<?xml version="1.0" encoding="UTF-8"?>\n' + b.out.svg], {type:"image/svg+xml"}));
+    return flowSvgBlob(b.out, ext);
+  }
+  if(items.length === 1){
+    var names = flowExportNames(plan, ch), suffix = plan.scope === "trace" ? "-trace" : names.length ? "-" + slug(names.slice(0, 3).join("-")) : "";
+    return render(items[0]).then(function(blob){
+      if(!blob){ showToast("No cables match that selection.", "error"); return false; }
+      return saveFile(base + suffix + "." + ext, blob);
+    }).catch(function(err){ showToast(err && err.message ? err.message : "Couldn't render the diagram image.", "error"); });
+  }
+  var files = [], skipped = [], used = {};
+  showToast("Drawing " + items.length + " pictures…", "info");
+  return items.reduce(function(chain, it){
+    return chain.then(function(){
+      return render(it).then(function(blob){
+        if(!blob){ skipped.push(it.name); return null; }
+        return blob.arrayBuffer().then(function(buf){
+          var nm = slug(it.name), name = nm, n = 2;
+          while(used[name]){ name = nm + "-" + n++; }
+          used[name] = true;
+          files.push({name:name + "." + ext, data:new Uint8Array(buf)});
+        });
+      });
+    });
+  }, Promise.resolve()).then(function(){
+    if(!files.length){ showToast("None of those have cables to draw.", "error"); return false; }
+    if(skipped.length) showToast("Left out (no cables): " + skipped.join(", ") + ".", "info");
+    return saveFile(slug(state.name || "patch-sheet") + "-signal-flow-" + plan.scope + ".zip", zipStore(files));
+  }).catch(function(err){ showToast(err && err.message ? err.message : "Couldn't make the zip file.", "error"); });
+}
+var FLOWEXPORT_KEY = NS + ".flowexport.v1";
+function loadFlowExportPrefs(){
+  var p = {format:"png", ctx:true, keep:false, split:false};
+  try{
+    var r = JSON.parse(lsGet(FLOWEXPORT_KEY) || "{}");
+    if(r.format === "jpg" || r.format === "svg") p.format = r.format;
+    if(r.ctx === false) p.ctx = false;
+    if(r.keep === true) p.keep = true;
+    if(r.split === true) p.split = true;
+  }catch(e){ /* defaults */ }
+  return p;
+}
+var FLOWEXPORT_SCOPES = [["all", "Everything"], ["type", "By gear type"], ["group", "By device group"], ["cable", "By cable type"], ["pieces", "Picked pieces"], ["trace", "Current trace / selection"]];
+var FLOWEXPORT_NOUN = {type:"gear type", group:"device group", cable:"cable type", pieces:"piece"};
+function openExportDiagramDialog(opts){
+  opts = opts || {};
+  var ch = flowFilterChoices();
+  if(!ch.pieces.length){ showToast("No connections to draw yet — link some ports first.", "error"); return; }
+  var P = loadFlowExportPrefs();
+  var hasTrace = Object.keys(flowTraceIds()).length > 0;
+  var scope = FLOWEXPORT_SCOPES.filter(function(x){ return x[0] === opts.scope; })[0] ? opts.scope : "all";
+  if(scope === "trace" && !hasTrace) scope = "all";
+  var picks = {type:{}, group:{}, cable:{}, pieces:{}};
+  var manual = !!(state.diagram && state.diagram.mode === "manual");
+  var chipsOff = Object.keys(ui.flowHidden || {}).filter(function(k){ return ui.flowHidden[k]; }).length;
+  function lists(){ return {type:ch.types, group:ch.groups, cable:ch.cables, pieces:ch.pieces}; }
+  function plan(){ return {scope:scope, picks:picks[scope] || {}, ctx:P.ctx, keep:P.keep}; }
+  function nPicked(){ return Object.keys(picks[scope] || {}).length; }
+  function splitOK(){ return !!lists()[scope] && nPicked() > 1; }
+  function info(){
+    if(scope === "trace" && !hasTrace) return {t:"Click a cable in the diagram first (hold Shift to pick several), then export.", bad:true};
+    if(lists()[scope] && !nPicked()) return {t:"Tick at least one " + FLOWEXPORT_NOUN[scope] + " above.", bad:true};
+    var sub = flowSubsetGraph(plan());
+    if(!sub.edges.length) return {t:"No cables match that selection.", bad:true};
+    var ctxN = sub.nodes.filter(function(nd){ return nd.ctx; }).length;
+    var t = sub.nodes.length + (sub.nodes.length === 1 ? " box" : " boxes") + (ctxN ? " (" + ctxN + " dimmed, for context)" : "") + " · " + sub.edges.length + (sub.edges.length === 1 ? " cable" : " cables") + ".";
+    if(P.split && splitOK()) t = nPicked() + " pictures, delivered together in one .zip file. " + "Together: " + t;
+    return {t:t, bad:false};
+  }
+  openDialog({
+    title: "Export diagram", width: 580,
+    bodyHtml: '<div id="fxBody"></div>',
+    focus: 'input[name="fxScope"]:checked',
+    buttons: [{label:"Cancel", cls:"btn-ghost"}, {label:"Export", cls:"btn-primary", primary:true, onClick:function(){
+      var inf = info();
+      if(inf.bad){ showToast(inf.t, "error"); return false; }
+      lsSet(FLOWEXPORT_KEY, JSON.stringify(P));
+      flowRunExport(plan(), P.format, P.split && splitOK(), ch);
+    }}],
+    onOpen: function(root){
+      var host = root.querySelector("#fxBody");
+      function seg(name, optsList, cur){
+        return '<div class="segmented" role="group">' + optsList.map(function(o){
+          return '<button type="button" class="seg-btn' + (cur === o[0] ? ' is-active' : '') + '" data-fx-seg="' + name + '" data-val="' + o[0] + '" aria-pressed="' + (cur === o[0]) + '">' + o[1] + '</button>';
+        }).join("") + '</div>';
+      }
+      function updateInfo(){
+        var res = host.querySelector("#fxResult");
+        if(res) res.innerHTML = splitOK() ? '<div class="field"><label>Result</label>' + seg("split", [["0", "One picture"], ["1", "One picture for each ticked item (.zip)"]], P.split ? "1" : "0") + '</div>' : "";
+        var inf = info(), el = host.querySelector("#fxInfo"), cnt = host.querySelector("#fxCount");
+        if(el){ el.textContent = inf.t; el.classList.toggle("is-bad", !!inf.bad); }
+        if(cnt) cnt.textContent = "(" + nPicked() + " of " + lists()[scope].length + ")";
+      }
+      function render(){
+        var h = '<p class="fx-info" id="fxInfo" aria-live="polite"></p><div class="field"><label>What to include</label><div class="exp-opts fx-scopes">' + FLOWEXPORT_SCOPES.map(function(x){
+          var dis = x[0] === "trace" && !hasTrace;
+          return '<label class="exp-opt' + (dis ? ' is-off' : '') + '"><input type="radio" name="fxScope" value="' + x[0] + '"' + (scope === x[0] ? ' checked' : '') + (dis ? ' disabled' : '') + ' /> ' + x[1] + (dis ? ' <span class="fx-sub">(click a cable first)</span>' : '') + '</label>';
+        }).join("") + '</div></div>';
+        var list = lists()[scope];
+        if(list){
+          var p = picks[scope];
+          h += '<div class="field"><label>Include <span class="exp-count" id="fxCount">(' + nPicked() + ' of ' + list.length + ')</span> ' +
+            '<button type="button" class="btn btn-sm btn-ghost" data-fx-all="1">All</button><button type="button" class="btn btn-sm btn-ghost" data-fx-all="0">None</button></label>' +
+            (scope === "pieces" ? '<input type="text" class="fx-filter" id="fxFilter" placeholder="Filter the list…" autocomplete="off" />' : '') +
+            '<div class="exp-list" id="fxList">' + list.map(function(x){
+              var tag = scope === "pieces" ? fTrunc(x.sub || "", 26) : x.n + (scope === "cable" ? (x.n === 1 ? " cable" : " cables") : (x.n === 1 ? " box" : " boxes"));
+              return '<label class="exp-item" data-fx-text="' + escapeAttr((x.name + " " + (x.sub || "")).toLowerCase()) + '"><input type="checkbox" data-fx-pick="' + escapeAttr(x.key) + '"' + (p[x.key] ? ' checked' : '') + ' />' +
+                (x.color ? '<span class="fx-sw" style="background:' + escapeAttr(x.color) + '"></span>' : '') +
+                '<span class="exp-name">' + escapeHtml(x.name) + '</span><span class="exp-tag">' + escapeHtml(tag) + '</span></label>';
+            }).join("") + '</div>';
+          if(scope === "type"){
+            var none = ch.types.filter(function(x){ return x.key === ""; })[0];
+            h += '<div class="btn-row" style="margin-top:6px;align-items:center;">' + '<button type="button" class="btn btn-sm" id="fxAssign">Assign types…</button>' +
+              '<span class="fx-sub">' + (none ? none.n + (none.n === 1 ? ' box has' : ' boxes have') + ' no type yet — patchbays take the type of the piece they belong to.' : 'Every box has a type.') + '</span></div>';
+          }
+          h += '</div>';
+        }
+        if(scope === "type" || scope === "group" || scope === "pieces"){
+          h += '<label class="exp-opt"><input type="checkbox" data-fx="ctx"' + (P.ctx ? ' checked' : '') + ' /> Also show the boxes these cables connect to (dimmed)</label>';
+        }
+        if(manual && !(scope === "all" && !chipsOff)){
+          h += '<label class="exp-opt"><input type="checkbox" data-fx="keep"' + (P.keep ? ' checked' : '') + ' /> Keep my hand-placed positions (leaves gaps)</label>';
+        }
+        h += '<div id="fxResult"></div>';
+        h += '<div class="field"><label>Format</label>' + seg("format", [["png", "PNG"], ["jpg", "JPG"], ["svg", "SVG (vector)"]], P.format) + '</div>';
+        if(chipsOff && scope !== "cable" && scope !== "trace") h += '<p class="insp-empty" style="padding:0;">Cable types switched off in the diagram view stay hidden in the export.</p>';
+        host.innerHTML = h;
+        updateInfo();
+      }
+      root.addEventListener("change", function(e){
+        var t = e.target;
+        if(t.name === "fxScope"){ scope = t.value; render(); var r = host.querySelector('input[name="fxScope"]:checked'); if(r) r.focus(); return; }
+        if(t.hasAttribute("data-fx-pick")){
+          var k = t.getAttribute("data-fx-pick");
+          if(t.checked) picks[scope][k] = true; else delete picks[scope][k];
+          updateInfo();
+          return;
+        }
+        var fx = t.getAttribute("data-fx");
+        if(fx){ P[fx] = t.checked; updateInfo(); }
+      });
+      root.addEventListener("click", function(e){
+        var b = e.target.closest("[data-fx-all]");
+        if(b){
+          var on = b.getAttribute("data-fx-all") === "1";
+          picks[scope] = {};
+          if(on) lists()[scope].forEach(function(x){ picks[scope][x.key] = true; });
+          render(); return;
+        }
+        var sg = e.target.closest("[data-fx-seg]");
+        if(sg){
+          var nm = sg.getAttribute("data-fx-seg"), v = sg.getAttribute("data-val");
+          if(nm === "split") P.split = v === "1"; else P.format = v;
+          render(); var again = host.querySelector('[data-fx-seg="' + nm + '"].is-active'); if(again) again.focus(); return;
+        }
+        if(e.target.closest("#fxAssign")) openAssignTypesDialog(function(){ openExportDiagramDialog({scope:"type"}); });
+      });
+      root.addEventListener("input", function(e){
+        if(e.target.id !== "fxFilter") return;
+        var q = e.target.value.trim().toLowerCase();
+        Array.prototype.forEach.call(host.querySelectorAll("#fxList .exp-item"), function(row){
+          row.style.display = (!q || row.getAttribute("data-fx-text").indexOf(q) !== -1) ? "" : "none";
+        });
+      });
+      render();
+    }
+  });
+}
+/* ---------- giving every piece of gear a type in one list ---------- */
+var ASSIGN_TYPE_GUESS = [
+  ["Patchbay", /patch ?bay|patchbay|bantam|\btt\b/],
+  ["Clock", /word ?clock|\bclock\b|antelope|mutec|master clock/],
+  ["Channel strip", /channel ?strip|\bcs\d|vision|\blm\d/],
+  ["Monitor controller", /monitor|controller|talkback|big knob|headphone|\bcue\b|\bsol\b/],
+  ["Compressor", /comp|limit|1176|la-?2a|la-?3a|distressor|\bdbx\b|opto|leveling|levelling|\b2500\b|\b160\b/],
+  ["EQ", /\beq\b|equali[sz]er|pultec|\b550|\b560|p1a|parametric/],
+  ["Effects", /reverb|delay|\bfx\b|effect|lexicon|eventide|h3000|bricasti|echo|chorus|\bverb\b/],
+  ["Interface", /apollo|interface|\bufx\b|\brme\b|babyface|fireface|scarlett|motu|\bssl ?2/],
+  ["Preamp", /\bpre\b|preamp|mic ?pre|1073|1272|\b312\b|\b512\b|\b610\b|asp ?8|octopre|\bisa ?\d|hv-?3|vp\d+|\bdmp\b|ada ?8/],
+  ["Converter", /convert|adat|ad\/?da|\badc\b|\bdac\b|\bad\b|\bda\b|lynx|aurora|orion|rosetta|burl|mothership|crane/]
+];
+function guessGearType(name){
+  var n = String(name || "").toLowerCase();
+  for(var i = 0; i < ASSIGN_TYPE_GUESS.length; i++) if(ASSIGN_TYPE_GUESS[i][1].test(n)) return ASSIGN_TYPE_GUESS[i][0];
+  return "";
+}
+function openAssignTypesDialog(back){
+  var rows = [];
+  baysOfType("rack").forEach(function(r){
+    var list = (r.gear || []).slice().sort(function(a, b){ return (a.topU || 0) - (b.topU || 0) || (a.side === "right" ? 1 : 0) - (b.side === "right" ? 1 : 0); });
+    if(list.length) rows.push({rack:r, gear:list});
+  });
+  if(!rows.length){ showToast("There's no rack gear to set types for yet.", "error"); return; }
+  var body = '<p class="insp-empty" style="padding:0;">Type a type for each piece, or pick one from the list. Leave it empty for none. “Fill blanks from names” makes a guess for the empty ones — check it before saving.</p>' +
+    gearTypeListHtml("atTypeList") + '<div class="at-wrap"><table class="at-table"><thead><tr><th>Piece</th><th style="width:44%;">Type</th></tr></thead><tbody>' +
+    rows.map(function(r){
+      return '<tr class="at-rack"><td colspan="2">' + escapeHtml(r.rack.name) + '</td></tr>' + r.gear.map(function(g){
+        return '<tr><td>' + escapeHtml(gearDisplayName(g)) + '<span class="fx-sub">' + escapeHtml(gearUText(r.rack, g)) + '</span></td>' +
+          '<td><input type="text" class="at-in" data-at-gear="' + escapeAttr(g.id) + '" value="' + escapeAttr(g.gtype || "") + '" maxlength="30" list="atTypeList" autocomplete="off" /></td></tr>';
+      }).join("");
+    }).join("") + '</tbody></table></div>';
+  openDialog({
+    title: "Assign gear types", width: 620, focus: ".at-in",
+    bodyHtml: body,
+    buttons: [
+      {label:"Cancel", cls:"btn-ghost", onClick:function(){ if(back) setTimeout(back, 0); }},
+      {label:"Fill blanks from names", cls:"btn-ghost", onClick:function(root){
+        var filled = 0;
+        Array.prototype.forEach.call(root.querySelectorAll(".at-in"), function(inp){
+          if(inp.value.trim()) return;
+          var found = findGear(inp.getAttribute("data-at-gear")), t = found ? guessGearType(found.gear.name) : "";
+          if(t){ inp.value = t; filled++; }
+        });
+        showToast(filled ? "Filled " + filled + (filled === 1 ? " blank" : " blanks") + " — check them, then Save." : "No guesses for the empty ones — type them in.", "info");
+        return false;
+      }},
+      {label:"Save types", cls:"btn-primary", primary:true, onClick:function(root){
+        var changed = 0, edits = [];
+        Array.prototype.forEach.call(root.querySelectorAll(".at-in"), function(inp){
+          var found = findGear(inp.getAttribute("data-at-gear")); if(!found) return;
+          var v = cleanGearType(inp.value);
+          if(v !== cleanGearType(found.gear.gtype)) edits.push([found.gear, v]);
+        });
+        if(edits.length){
+          historyBreak();
+          edits.forEach(function(x){ x[0].gtype = x[1]; changed++; });
+          markDirty(); renderAll();
+        }
+        showToast(changed ? "Updated the type of " + changed + (changed === 1 ? " piece." : " pieces.") : "No changes.", changed ? "success" : "info");
+        if(back) setTimeout(back, 0);
+      }}
+    ]
+  });
 }
 
 /* ---------- printing ---------- */
