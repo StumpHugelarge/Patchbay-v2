@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Patch·Configurator v5.7 BETA</title>
+<title>Patch·Configurator v5.8 BETA</title>
 <meta name="claude:search" content="Patch·Configurator is a patchbay and studio-rack labelling tool with tabs for XLR bays, TRS patchbays, racks, 500 series chassis, snakes, a clock map and a signal-flow diagram. You label jacks, place gear, draw cables between ports and export pictures, CSV lists and shareable links. Dark, studio-style interface; similar to a patch sheet or signal-flow chart maker.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <style>
@@ -614,6 +614,9 @@
   .fx-sub{color:var(--ink-faint); font-size:11.5px; margin-left:6px;}
   .fx-filter{width:100%; margin-bottom:6px;}
   .exp-opt.is-off{opacity:.55;}
+  .flow-picking rect.flow-row-hit{cursor:crosshair;}
+  .flow-picking rect.flow-row-hit:hover{fill:rgba(79,199,154,.28);}
+  .nc-row{display:flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 4px; border-bottom:1px solid var(--border);}
   .fx-info{margin:0; padding:8px 10px; background:var(--accent-soft); border-radius:var(--radius-sm); font-size:13px; color:var(--ink); margin-bottom:10px;}
   .fx-info.is-bad{background:var(--danger-soft);}
   .exp-opts.fx-scopes{display:grid; grid-template-columns:1fr 1fr; gap:6px 14px;}
@@ -811,7 +814,7 @@
     <div class="topbar-left">
       <div class="brand">
         <span class="eyebrow">Carter's Studio Tools <span class="beta-badge" id="betaBadge" hidden title="Beta build: saves to its own storage, separate from your stable projects">Beta</span></span>
-        <span class="brand-mark">Patch<span>·</span>Configurator v5.7</span>
+        <span class="brand-mark">Patch<span>·</span>Configurator v5.8</span>
       </div>
       <div class="menu-wrap">
         <button class="btn btn-sm project-btn" id="projectBtn" type="button" aria-haspopup="true" aria-expanded="false" title="Projects"><span class="project-name" id="projectName">Project</span><span class="project-caret">▾</span></button>
@@ -3123,6 +3126,7 @@ function portCellHtml(bay, p, selectedSet){
   var src = linked ? sourceInfo(p.id) : null;
   var title = (p.label || "Unlabeled") + (group ? " · " + group.name : "") + (p.notes ? " · " + p.notes : "") +
     (linked ? " · linked" + (src ? " — from " + epDisplay(src.origin) : "") : "");
+  if(ui.pick && !pickEligible(p.id)) title += " · Can't be picked: " + pickWhyPort(p.id);
   return '<button type="button" class="'+cls+'" style="'+style+'" data-port="'+p.id+'" title="'+escapeAttr(title)+'">' +
     '<span class="idx">'+ (bay.type === "snake" ? (p.row === "return" ? "R"+p.index : p.index) : (p.row ? p.row.slice(0,1).toUpperCase()+p.index : p.index)) +'</span>' +
     label + note + linkDot + '</button>';
@@ -3271,6 +3275,7 @@ function gearCellHtml(item, selectedSet, rackHeightU){
   var warnBadge = isOver ? '<span class="gear-warn" aria-hidden="true">⚠</span>' : '';
   var linkDot = linkedMap()[g.id] ? '<span class="link-dot" aria-hidden="true"></span>' : '';
   var title = (g.name || "Unnamed") + " · " + g.heightU + "U" + (g.width==="half"?" half-width":"") + (group ? " · " + group.name : "") + (g.notes ? " · " + g.notes : "") + (isOver ? " · Doesn't fit — rack is only "+rackHeightU+"U" : "") + ((g.ins || g.outs) ? " · " + (g.ins || 0) + " in / " + (g.outs || 0) + " out" : "");
+  if(ui.pick && !pickGearEligible(g)) title += " · Can't be picked: " + pickWhyGear(g);
   return '<button type="button" draggable="true" class="'+cls+'" style="'+styleParts.join(";")+'" data-gear="'+g.id+'" title="'+escapeAttr(title)+'">' +
     '<span class="gear-u">'+g.heightU+'U</span>' + warnBadge + nameHtml + note + linkDot + '</button>';
 }
@@ -3318,6 +3323,7 @@ function slotJackHtml(bay, n, dir, set){
   if(ui.pick && !pickEligible(id)) cls += " is-dim";
   var lbl = epLabel(ep);
   var title = "Slot " + n + " " + (dir === "in" ? "In" : "Out") + (lbl ? " · " + lbl : "");
+  if(ui.pick && !pickEligible(id)) title += " · Can't be picked: " + pickWhyPort(id);
   return '<button type="button" class="'+cls+'" data-jack="'+escapeAttr(id)+'" title="'+escapeAttr(title)+'" aria-label="'+escapeAttr(title)+'">' +
     '<span>'+(dir === "in" ? "IN" : "OUT")+'</span>' + (linkedMap()[id] ? '<i class="link-dot" aria-hidden="true"></i>' : '') + '</button>';
 }
@@ -4220,6 +4226,64 @@ function pickEligible(candidateId){
 function pickGearEligible(g){
   return gearChannelEndpoints(g).some(function(e){ return pickEligible(e.id); });
 }
+// Why something is greyed out while picking — shown as its tooltip and in messages.
+function pickWhyPort(id){
+  if(!ui.pick) return "";
+  return ui.pick.role === "to" ? checkLink(ui.pick.epId, id) : checkLink(id, ui.pick.epId);
+}
+function pickWhyGear(g){
+  if(!ui.pick) return "";
+  var to = ui.pick.role === "to", word = to ? "inputs" : "outputs";
+  if(!(to ? g.ins : g.outs)) return "No " + word + " set on this piece — click it to add some";
+  var eps = gearChannelEndpoints(g).filter(function(e){ return e.dir === (to ? "in" : "out"); });
+  return (eps.length && pickWhyPort(eps[0].id)) || ("None of its " + word + " can take this connection");
+}
+// "Add inputs / outputs" on the spot, so a piece with no channels can be picked without leaving the pick.
+function openSetChannelsDialog(g, side, opts){
+  opts = opts || {};
+  var word = side === "in" ? "inputs" : "outputs", nm = g.name || "this piece";
+  var other = side === "in" ? g.outs : g.ins, def = Math.max(1, Math.min(MAX_GEAR_CH, other || 2));
+  openDialog({
+    title: "Add " + word + " to “" + nm + "”", width: 420, focus: "#scN",
+    bodyHtml: '<p class="insp-empty" style="padding:0;">“' + escapeHtml(nm) + '” has no ' + word + ' set yet, so there is nothing to connect. Choose how many it has — you can change it later in the Inspector.</p>' +
+      '<div class="field"><label for="scN">Number of ' + word + '</label><input type="number" id="scN" min="1" max="' + MAX_GEAR_CH + '" value="' + def + '" /></div>',
+    buttons: [{label:"Cancel", cls:"btn-ghost"}, {label: opts.autoPick ? "Add and keep picking" : "Add", cls:"btn-primary", primary:true, onClick:function(root){
+      var n = clampChannels(root.querySelector("#scN").value);
+      if(n < 1){ showToast("Enter at least 1.", "error"); return false; }
+      historyBreak();
+      if(side === "in") g.ins = n; else g.outs = n;
+      markDirty(); renderAll();
+      if(opts.autoPick && opts.bay) setTimeout(function(){ if(ui.pick) handlePickGear(opts.bay, g.id); }, 0);
+    }}]
+  });
+}
+function pickNoChannelGear(){
+  var side = ui.pick && ui.pick.role === "to" ? "in" : "out", list = [];
+  baysOfType("rack").forEach(function(r){ (r.gear || []).forEach(function(g){ if(!(side === "in" ? g.ins : g.outs)) list.push({g:g, bay:r}); }); });
+  return {side:side, list:list};
+}
+function openNoChannelGear(){
+  if(!ui.pick) return;
+  var info = pickNoChannelGear(), word = info.side === "in" ? "inputs" : "outputs";
+  if(!info.list.length){ showToast("Every piece has some " + word + " set.", "info"); return; }
+  openDialog({
+    title: "Pieces with no " + word + " set", width: 540,
+    bodyHtml: '<p class="insp-empty" style="padding:0;">These pieces are left out of the picture because they have no ' + word + ', so nothing can connect to them. Add some and they appear.</p>' +
+      '<div class="lp-list" id="ncList">' + info.list.map(function(x){
+        return '<div class="nc-row"><span>' + escapeHtml(gearDisplayName(x.g)) + '<span class="fx-sub">' + escapeHtml(x.bay.name + (gearUText(x.bay, x.g) ? " · " + gearUText(x.bay, x.g) : "")) + '</span></span>' +
+          '<button type="button" class="btn btn-sm" data-nc-gear="' + escapeAttr(x.g.id) + '">Add ' + word + '…</button></div>';
+      }).join("") + '</div>',
+    buttons: [{label:"Close", cls:"btn-ghost"}],
+    onOpen: function(root){
+      root.addEventListener("click", function(e){
+        var b = e.target.closest("[data-nc-gear]"); if(!b) return;
+        var h = findGear(b.getAttribute("data-nc-gear")); if(!h) return;
+        closeDialog();
+        openSetChannelsDialog(h.gear, info.side, {bay:h.bay, autoPick:false});
+      });
+    }
+  });
+}
 function renderPickBanner(){
   var el = document.getElementById("pickBanner");
   if(!ui.pick){ if(el) el.remove(); document.body.classList.remove("is-picking"); return; }
@@ -4231,13 +4295,17 @@ function renderPickBanner(){
     document.body.appendChild(el);
   }
   el.innerHTML = '<span>' + (ui.pick.role === "to" ? 'Click where “'+escapeHtml(who)+'” goes' : 'Click where “'+escapeHtml(who)+'” comes from') +
-    ' — switch tabs or bays if you need to</span><button type="button" class="btn btn-sm" id="pickCancelBtn">Cancel (Esc)</button>';
+    ' — switch tabs or bays if you need to</span>' +
+    (ui.section !== "flow" ? '<button type="button" class="btn btn-sm" id="pickDiagramBtn" title="See every place that can take this connection on one page">Pick in Diagram</button>' : '') +
+    '<button type="button" class="btn btn-sm" id="pickCancelBtn">Cancel (Esc)</button>';
   document.getElementById("pickCancelBtn").addEventListener("click", endPick);
+  var pdb = document.getElementById("pickDiagramBtn");
+  if(pdb) pdb.addEventListener("click", function(){ ui.section = "flow"; renderAll(); });
   document.body.classList.add("is-picking");
 }
 function startPick(epId, role){
   if(!getEndpoint(epId)) return;
-  ui.pick = {epId:epId, role:role};
+  ui.pick = {epId:epId, role:role, from:ui.section};
   renderPickBanner();
   renderGrid();
 }
@@ -4266,11 +4334,12 @@ function connectEndpoints(anchorId, role, targetId, opts){
 }
 function completePick(targetId){
   if(!ui.pick) return;
-  var anchor = ui.pick.epId, role = ui.pick.role;
+  var anchor = ui.pick.epId, role = ui.pick.role, back = ui.pick.from;
   if(!connectEndpoints(anchor, role, targetId)) return; // stay in pick mode so you can try another
   ui.pick = null;
   renderPickBanner();
-  jumpToEndpoint(anchor);
+  if(back === "flow" || back === "clock"){ ui.section = back; renderAll(); } // started in the Diagram: stay there
+  else jumpToEndpoint(anchor);
   offerCascade(role === "to" ? anchor : targetId, role === "to" ? targetId : anchor);
 }
 function handlePickPort(portId){ completePick(portId); }
@@ -4281,7 +4350,8 @@ function handlePickGear(bay, gearId){
   var want = ui.pick.role === "to" ? "input" : "output";
   var eligible = gearChannelEndpoints(g).filter(function(e){ return pickEligible(e.id); });
   if(!eligible.length){
-    showToast((g.name || "That piece") + " has no free " + want + " channels — set its channel counts in the Inspector first.", "error");
+    if(!(ui.pick.role === "to" ? g.ins : g.outs)){ openSetChannelsDialog(g, ui.pick.role === "to" ? "in" : "out", {bay:bay, autoPick:true}); return; }
+    showToast((g.name || "That piece") + ": " + pickWhyGear(g) + ".", "error");
     return;
   }
   if(eligible.length === 1){ completePick(eligible[0].id); return; }
@@ -8646,14 +8716,14 @@ function exportCableTotalsCSV(){
 var FLOW_DIM = 0.38;   // how strongly cables off the traced path still show
 var FLOW = {ROW_H:18, HEAD_H:30, GAP_Y:26, TRACK:5, LANE:5, MARGIN:50, W_GEAR:250, W_BAY:210, W_CHASSIS:230};
 function fTrunc(s, n){ s = String(s == null ? "" : s); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
-function flowBuildGraph(showAll){
+function flowBuildGraph(showAll, everyBox){
   var used = {}, nodes = [], nodeOfEp = {};
   linkList().forEach(function(l){ used[l.from] = true; used[l.to] = true; });
   // "Show every jack" adds the unused jacks of boxes that already have cables. It never
   // adds a box with no cables at all (an empty twin of a patchbay, say), so a box counts
   // as "in use" when at least one of its own jacks carries a cable.
   var boxUsed = false;
-  function want(id){ return !!used[id] || (showAll && boxUsed); }
+  function want(id){ return !!used[id] || (showAll && boxUsed) || !!everyBox; }
   function addNode(n){
     n.idx = nodes.length; nodes.push(n);
     n.rows.forEach(function(r, ri){
@@ -8938,7 +9008,7 @@ function flowSvg(model, opts){
     if(!exp) s += '<title>' + escapeHtml(nd.title + " — " + nd.sub) + '</title>';
     s += '<rect x="'+nd.x+'" y="'+nd.y+'" width="'+nd.w+'" height="'+nd.h+'" rx="6" fill="#2E3134" stroke="#454A4D"/>' +
       '<rect x="'+nd.x+'" y="'+nd.y+'" width="5" height="'+nd.h+'" rx="2" fill="'+(nd.color || "#5E6567")+'"/>' +
-      (!exp && ui.flowBox === nd.id ? '<rect x="'+(nd.x - 2)+'" y="'+(nd.y - 2)+'" width="'+(nd.w + 4)+'" height="'+(nd.h + 4)+'" rx="8" fill="none" stroke="#4FC79A" stroke-width="2"/>' : '') +
+      (!exp && !nd.pickView && ui.flowBox === nd.id ? '<rect x="'+(nd.x - 2)+'" y="'+(nd.y - 2)+'" width="'+(nd.w + 4)+'" height="'+(nd.h + 4)+'" rx="8" fill="none" stroke="#4FC79A" stroke-width="2"/>' : '') +
       '<text x="'+(nd.x + 14)+'" y="'+(nd.y + 14)+'" font-family="'+FONT+'" font-weight="700" font-size="12" fill="#ECEFED">'+escapeHtml(fTrunc(nd.title, 34))+'</text>' +
       '<text x="'+(nd.x + 14)+'" y="'+(nd.y + 25)+'" font-family="'+MONO+'" font-size="8.5" fill="#9BA2A0">'+escapeHtml(fTrunc(nd.sub.toUpperCase(), 40))+'</text>';
     nd.rows.forEach(function(r){
@@ -8948,6 +9018,11 @@ function flowSvg(model, opts){
       if(r.r && (!r.l || r.r.id !== r.l.id)) rowEps.push(r.r.id);
       if(!exp && rowEps.some(function(id){ return rowSel[id]; })){
         s += '<rect x="'+(nd.x + 2)+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+(nd.w - 4)+'" height="'+FLOW.ROW_H+'" rx="3" fill="rgba(79,199,154,.16)" stroke="#4FC79A" stroke-opacity=".75"/>';
+      }
+      if(!exp && nd.pickView && (r.anchor || r.pick)){
+        s += r.anchor
+          ? '<rect x="'+(nd.x + 2)+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+(nd.w - 4)+'" height="'+FLOW.ROW_H+'" rx="3" fill="rgba(229,166,60,.18)" stroke="#E5A63C" stroke-opacity=".9"/>'
+          : '<rect x="'+(nd.x + 2)+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+(nd.w - 4)+'" height="'+FLOW.ROW_H+'" rx="3" fill="rgba(79,199,154,.10)" stroke="#4FC79A" stroke-opacity=".55"/>';
       }
       if(r.l){
         var c1 = inColor[r.l.id];
@@ -8963,13 +9038,13 @@ function flowSvg(model, opts){
         if(r.ll) s += '<text x="'+(nd.x + 12)+'" y="'+(yc + 3.5)+'" font-family="'+FONT+'" font-size="10" fill="#ECEFED">'+escapeHtml(fTrunc(r.ll, 18))+'</text>';
         if(r.rl) s += '<text x="'+(nd.x + nd.w - 12)+'" y="'+(yc + 3.5)+'" text-anchor="end" font-family="'+FONT+'" font-size="10" fill="#ECEFED">'+escapeHtml(fTrunc(r.rl, 18))+'</text>';
       }
-      if(!exp && rowEps.length) s += '<rect class="flow-row-hit" data-flow-eps="'+escapeAttr(rowEps.join(" "))+'" x="'+nd.x+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+nd.w+'" height="'+FLOW.ROW_H+'" fill="transparent" pointer-events="all"/>';
+      if(!exp && rowEps.length && (!nd.pickView || r.pick)) s += '<rect class="flow-row-hit" data-flow-eps="'+escapeAttr(rowEps.join(" "))+'" x="'+nd.x+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+nd.w+'" height="'+FLOW.ROW_H+'" fill="transparent" pointer-events="all"/>';
     });
     s += '</g>';
   });
   var attrs = 'xmlns="http://www.w3.org/2000/svg" viewBox="'+vbX+' '+vbY+' '+vbW+' '+vbH+'"';
   if(exp) attrs += ' width="'+vbW+'" height="'+vbH+'"';
-  else if(ui.flowZoom) attrs += ' width="'+Math.round(vbW * ui.flowZoom)+'" height="'+Math.round(vbH * ui.flowZoom)+'"';
+  else if(ui.flowZoom && !opts.pick) attrs += ' width="'+Math.round(vbW * ui.flowZoom)+'" height="'+Math.round(vbH * ui.flowZoom)+'"';
   else attrs += ' style="width:100%;max-width:'+Math.round(vbW * 1.6)+'px;height:auto;"';
   return {svg:'<svg id="flowSvg" '+attrs+'>' + s + '</svg>', w:vbW, h:vbH};
 }
@@ -9052,12 +9127,67 @@ function flowSelectRow(epIds, additive){
 }
 function flowRefreshSvg(){
   var host = document.getElementById("flowSvgHost");
-  if(!host) return;
+  if(!host || ui.pick) return;
   ui.flowModel = flowModel();
   host.innerHTML = flowSvg(ui.flowModel, {}).svg;
 }
+// The Diagram while a connection is being picked: every jack that can take it, boxes packed into a few columns, no cables.
+function flowPickModel(){
+  var g = flowBuildGraph(true, true), anchor = ui.pick.epId, nodes = [], picks = 0;
+  function ok(ep){ return !!ep && pickEligible(ep.id); }
+  g.nodes.forEach(function(nd){
+    var rows = [];
+    nd.rows.forEach(function(r){
+      var isAnchor = (r.l && r.l.id === anchor) || (r.r && r.r.id === anchor);
+      if(isAnchor){ rows.push({l:r.l, r:r.r, ll:r.ll, rl:r.rl, label:r.label, anchor:true, pick:false}); return; }
+      var lOk = ok(r.l), rOk = ok(r.r);
+      if(!lOk && !rOk) return;
+      rows.push({l:lOk ? r.l : null, r:rOk ? r.r : null, ll:lOk ? r.ll : "", rl:rOk ? r.rl : "", label:r.label, pick:true});
+      picks++;
+    });
+    if(!rows.length) return;
+    nd.rows = rows; nd.pickView = true;
+    rows.forEach(function(r, i){ r.ri = i; });
+    nd.h = FLOW.HEAD_H + rows.length * FLOW.ROW_H + 8;
+    nd.idx = nodes.length; nodes.push(nd);
+  });
+  // gear first, then the long patchbays, so the pieces you're most likely after are near the top
+  nodes.sort(function(a, b){ return (a.kind === "gear" ? 0 : 1) - (b.kind === "gear" ? 0 : 1) || a.h - b.h || a.idx - b.idx; });
+  nodes.forEach(function(nd, i){ nd.idx = i; });
+  var maxW = 0, total = 0;
+  nodes.forEach(function(nd){ maxW = Math.max(maxW, nd.w); total += nd.h + FLOW.GAP_Y; });
+  var colW = maxW + 70, nCols = Math.max(1, Math.min(5, Math.round(Math.sqrt(total / colW)))), ys = [], c;
+  for(c = 0; c < nCols; c++) ys.push(0);
+  nodes.forEach(function(nd){
+    var best = 0; for(c = 1; c < nCols; c++) if(ys[c] < ys[best]) best = c;
+    nd.col = best; nd.x = FLOW.MARGIN + best * colW; nd.y = ys[best]; ys[best] += nd.h + FLOW.GAP_Y;
+  });
+  return {nodes:nodes, edges:[], mode:"auto", autoPos:{}, pick:true, picks:picks, noChan:pickNoChannelGear().list.length};
+}
+function renderFlowPick(host, sl, st){
+  var m = flowPickModel(); ui.flowPickModel = m;
+  document.body.classList.remove("flow-manual");
+  var ep = getEndpoint(ui.pick.epId), who = ep ? (epLabel(ep) || epWhere(ep)) : "this connection", to = ui.pick.role === "to";
+  var html = '<div class="flow-tab flow-picking"><div class="flow-bar">' +
+    '<span class="clk-sum" id="flowSummary">' + (to ? 'Click where “' : 'Click where “') + escapeHtml(who) + (to ? '” goes' : '” comes from') + ' — ' + m.picks + (m.picks === 1 ? ' place' : ' places') + ' can take it (outlined)</span>' +
+    (m.noChan ? '<button type="button" class="btn btn-sm" data-flow-pickchan title="Pieces with no ' + (to ? 'inputs' : 'outputs') + ' set are left out — add some here">' + m.noChan + (m.noChan === 1 ? ' piece has' : ' pieces have') + ' no ' + (to ? 'inputs' : 'outputs') + '…</button>' : '') +
+    '<button type="button" class="btn btn-sm" data-flow-pickcancel>Cancel (Esc)</button></div>';
+  if(!m.nodes.length){
+    html += '<div class="clk-empty"><p>Nothing can take this connection yet. Pieces of gear need inputs or outputs set before they can be picked.</p></div></div>';
+    host.innerHTML = html;
+  } else {
+    html += '<div class="flow-scroll" id="flowScroll"><div id="flowSvgHost">' + flowSvg(m, {pick:true}).svg + '</div></div></div>';
+    host.innerHTML = html;
+    var sc = document.getElementById("flowScroll"); sc.scrollLeft = sl; sc.scrollTop = st;
+  }
+  host.onclick = flowTabClick;
+  host.onchange = null;
+  host.onpointerdown = null;
+  host.ondblclick = null;
+}
 function renderFlowTab(host){
   var prev = document.getElementById("flowScroll"), sl = prev ? prev.scrollLeft : 0, st = prev ? prev.scrollTop : 0;
+  if(ui.pick){ renderFlowPick(host, sl, st); return; }
   var m = flowModel(), ro = !!ui.readOnly, manual = m.mode === "manual";
   ui.flowModel = m;
   document.body.classList.toggle("flow-manual", manual && !ro);
@@ -9109,6 +9239,18 @@ function flowTabChange(e){
 }
 function flowTabClick(e){
   var t = e.target;
+  if(ui.pick){ // choosing where a connection goes: only the outlined jacks respond
+    if(t.closest("[data-flow-pickcancel]")){ endPick(); return; }
+    if(t.closest("[data-flow-pickchan]")){ openNoChannelGear(); return; }
+    var pr = t.closest("[data-flow-eps]");
+    if(pr){
+      var tid = pr.getAttribute("data-flow-eps").split(" ").filter(function(x){ return x && pickEligible(x); })[0];
+      if(tid) completePick(tid);
+      return;
+    }
+    if(t.closest("[data-flow-node]")) showToast("Click one of the outlined jacks.", "info");
+    return;
+  }
   if(ui.flowJustDragged){ ui.flowJustDragged = false; return; }
   var b = t.closest("[data-flow-mode]");
   if(b){ flowSetMode(b.getAttribute("data-flow-mode")); return; }
@@ -9285,6 +9427,7 @@ function openUnconnectedGear(){
   });
 }
 function flowTabPointerDown(e){
+  if(ui.pick) return;
   if(e.button !== 0 || ui.readOnly || !state.diagram || state.diagram.mode !== "manual") return;
   var nodeEl = e.target.closest && e.target.closest("[data-flow-node]");
   if(!nodeEl || !ui.flowModel) return;
@@ -9761,6 +9904,7 @@ function renderAll(){
   renderMenus();
   renderSharedBar();
   applyReadOnlyLocks();
+  if(ui.pick) renderPickBanner();
 }
 function init(){
   if(CHANNEL === "beta"){
