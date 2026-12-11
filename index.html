@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Patch·Configurator v5.8 BETA</title>
+<title>Patch·Configurator v5.9 BETA</title>
 <meta name="claude:search" content="Patch·Configurator is a patchbay and studio-rack labelling tool with tabs for XLR bays, TRS patchbays, racks, 500 series chassis, snakes, a clock map and a signal-flow diagram. You label jacks, place gear, draw cables between ports and export pictures, CSV lists and shareable links. Dark, studio-style interface; similar to a patch sheet or signal-flow chart maker.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <style>
@@ -595,6 +595,8 @@
   .flow-bar{display:flex; align-items:center; gap:12px; flex-wrap:wrap;}
   .flow-zoom{display:inline-flex; gap:2px;}
   .flow-chips{display:flex; gap:6px; flex-wrap:wrap;}
+  .flow-normkey{display:inline-flex; align-items:center; gap:5px; margin-left:auto; font-size:11.5px; color:var(--ink-soft); white-space:nowrap;}
+  .flow-normkey svg{display:block; margin-left:6px;}
   .flow-chip{appearance:none; display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; border:1px solid var(--border); background:var(--surface); color:var(--ink); font-size:12px; cursor:pointer;}
   .flow-chip b{font-family:var(--font-mono); font-weight:600; color:var(--ink-soft);}
   .flow-chip.is-off{opacity:.45; text-decoration:line-through;}
@@ -814,7 +816,7 @@
     <div class="topbar-left">
       <div class="brand">
         <span class="eyebrow">Carter's Studio Tools <span class="beta-badge" id="betaBadge" hidden title="Beta build: saves to its own storage, separate from your stable projects">Beta</span></span>
-        <span class="brand-mark">Patch<span>·</span>Configurator v5.8</span>
+        <span class="brand-mark">Patch<span>·</span>Configurator v5.9</span>
       </div>
       <div class="menu-wrap">
         <button class="btn btn-sm project-btn" id="projectBtn" type="button" aria-haspopup="true" aria-expanded="false" title="Projects"><span class="project-name" id="projectName">Project</span><span class="project-caret">▾</span></button>
@@ -8714,7 +8716,48 @@ function exportCableTotalsCSV(){
 // right-angled cables between them. Auto mode lays the boxes out in columns from
 // the links; Manual mode uses the positions you dragged them to (state.diagram).
 var FLOW_DIM = 0.38;   // how strongly cables off the traced path still show
-var FLOW = {ROW_H:18, HEAD_H:30, GAP_Y:26, TRACK:5, LANE:5, MARGIN:50, W_GEAR:250, W_BAY:210, W_CHASSIS:230};
+var FLOW = {ROW_H:18, HEAD_H:30, GAP_Y:26, TRACK:5, LANE:5, MARGIN:50, W_GEAR:250, W_BAY:210, W_CHASSIS:230, W_SPLIT:370, PANEL_H:16, GUT:64};
+// TRS patchbays and snakes are drawn as two panels side by side ("split" boxes): the top row (snake: returns) on the
+// left, where gear outputs plug in, and the bottom row (snake: sends) on the right, feeding gear inputs. A TRS line holds
+// jack n of both rows, with its normalling drawn in the open gutter between them, where patch cables hop across too.
+function flowNodeH(nd){ return (nd.headH || FLOW.HEAD_H) + Math.max(1, nd.rows.length) * FLOW.ROW_H + 8; }
+function flowPinX(nd, panel, dir){
+  if(!nd.split) return dir === "in" ? nd.x : nd.x + nd.w;
+  if(!panel) return dir === "in" ? nd.x : nd.x + nd.pw;
+  return dir === "in" ? nd.x + nd.w - nd.pw : nd.x + nd.w;
+}
+// true for a pin on the gutter side of a split box (top row out, bottom row in)
+function flowPinInner(nd, panel, dir){ return !!nd.split && (panel ? dir === "in" : dir === "out"); }
+function flowEdgeEnds(e){
+  e.ia = flowPinInner(e.a, e.pa, "out"); e.ib = flowPinInner(e.b, e.pb, "in");
+  e.gut = e.a === e.b && e.ia && e.ib;
+}
+// a snake's two lists are independent: after dropping cells, slide each list up again
+// the key for those marks, under the Diagram toolbar, while a patchbay has a pair on screen
+function flowNormKey(m){
+  if(!m.nodes.some(function(nd){ return nd.split && !nd.snake && nd.rows.some(function(r){ return r.cells[0] && r.cells[1]; }); })) return "";
+  function g(st){ return '<svg viewBox="0 0 24 10" width="24" height="10" aria-hidden="true">' + flowNormGlyph(st, 12, 5) + '</svg>'; }
+  return '<span class="flow-normkey" title="Patchbays: the top row (left half) takes gear outputs, the bottom row (right half) feeds gear inputs. The mark between T n and B n shows how the top jack feeds the one below it.">T→B ' +
+    g("normal") + ' Normal ' + g("half-normal") + ' Half-normal ' + g("thru") + ' Thru</span>';
+}
+function flowRezip(lines){
+  var lists = [[], []], out = [];
+  lines.forEach(function(r){ r.cells.forEach(function(c, k){ if(c) lists[k].push(c); }); });
+  for(var i = 0; i < Math.max(lists[0].length, lists[1].length); i++){
+    var line = {cells:[lists[0][i] || null, lists[1][i] || null], _fx:true};
+    line.cells.forEach(function(c){ if(c) c._line = line; });   // so cables can find their new line
+    out.push(line);
+  }
+  return out;
+}
+// the little mark between T n and B n: arrow = normalled, dashed arrow = half-normalled, x = thru
+function flowNormGlyph(st, gx, yc, col){
+  col = col || "#8A9193";
+  if(st === "thru") return '<path class="flow-norm" data-norm="thru" d="M'+(gx-3.5)+' '+(yc-3.5)+' L'+(gx+3.5)+' '+(yc+3.5)+' M'+(gx+3.5)+' '+(yc-3.5)+' L'+(gx-3.5)+' '+(yc+3.5)+'" stroke="'+col+'" stroke-width="1.3" fill="none" pointer-events="none"/>';
+  var dash = st === "half-normal" ? ' stroke-dasharray="3 2"' : '';
+  return '<line class="flow-norm" data-norm="'+(st === "half-normal" ? "half-normal" : "normal")+'" x1="'+(gx-10)+'" y1="'+yc+'" x2="'+(gx+8)+'" y2="'+yc+'" stroke="'+col+'" stroke-width="1.3"'+dash+' pointer-events="none"/>' +
+    '<path d="M'+(gx+5)+' '+(yc-3)+' L'+(gx+9)+' '+yc+' L'+(gx+5)+' '+(yc+3)+'" stroke="'+col+'" stroke-width="1.3" fill="none" pointer-events="none"/>';
+}
 function fTrunc(s, n){ s = String(s == null ? "" : s); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
 function flowBuildGraph(showAll, everyBox){
   var used = {}, nodes = [], nodeOfEp = {};
@@ -8728,6 +8771,7 @@ function flowBuildGraph(showAll, everyBox){
     n.idx = nodes.length; nodes.push(n);
     n.rows.forEach(function(r, ri){
       r.ri = ri;
+      if(r.cells){ r.cells.forEach(function(c, k){ if(c) nodeOfEp[c.ep.id] = {node:n, row:r, panel:k}; }); return; }
       if(r.l) nodeOfEp[r.l.id] = {node:n, row:r};
       if(r.r) nodeOfEp[r.r.id] = {node:n, row:r};
     });
@@ -8762,6 +8806,29 @@ function flowBuildGraph(showAll, everyBox){
         rows.push({l:wi ? ie : null, r:wo ? oe : null, label:"S" + sn + (mod && mod.name ? " " + mod.name : "") + (typed ? " · " + typed : "")});
       }
       if(rows.length) addNode({id:bay.id, kind:"bay", title:bay.name, sub:bay.slots + " slot 500 series", color:null, w:FLOW.W_CHASSIS, rows:rows, gtype:"", gid:""});
+    } else if(bay.type === "trs" || bay.type === "snake"){
+      var isTrs = bay.type === "trs", lists = [[], []], byIdx = {}, idxs = [], lines = [];
+      boxUsed = bay.ports.some(function(p){ return !!used[p.id]; });
+      bay.ports.forEach(function(p){
+        if(!want(p.id)) return;
+        var k = isTrs ? (p.row === "top" ? 0 : 1) : (p.row === "return" ? 0 : 1);
+        var cell = {ep:getEndpoint(p.id), label:(isTrs ? (k ? "B" : "T") : (k ? "S" : "R")) + p.index + (p.label ? "  " + p.label : "")};
+        if(isTrs){ if(!byIdx[p.index]){ byIdx[p.index] = [null, null]; idxs.push(p.index); } byIdx[p.index][k] = cell; }
+        else lists[k].push(cell);
+      });
+      if(isTrs){
+        idxs.sort(function(a, b){ return a - b; });
+        idxs.forEach(function(i){ var col = getColumn(bay, i); lines.push({cells:byIdx[i], norm:col ? col.state : "normal", jack:i}); });
+      } else {
+        for(var li = 0; li < Math.max(lists[0].length, lists[1].length); li++) lines.push({cells:[lists[0][li] || null, lists[1][li] || null]});
+      }
+      if(lines.length){
+        var sloc = bayLocation(bay), slocGrp = sloc && sloc.gear.groupId ? getGroup(sloc.gear.groupId) : null;
+        addNode({id:bay.id, kind:"bay", title:bay.name, sub:(isTrs ? "TRS " + bay.size + "pt patchbay" : "Snake") + (sloc ? " · " + sloc.text : ""), color:slocGrp ? slocGrp.color : null,
+          w:FLOW.W_SPLIT, rows:lines, gtype:sloc ? cleanGearType(sloc.gear.gtype) : "", gid:sloc && sloc.gear.groupId ? sloc.gear.groupId : "",
+          split:true, snake:!isTrs, pw:(FLOW.W_SPLIT - FLOW.GUT) / 2, headH:FLOW.HEAD_H + FLOW.PANEL_H,
+          panels:isTrs ? ["TOP · FROM OUTPUTS", "BOTTOM · TO INPUTS"] : ["RETURNS · FROM OUTPUTS", "SENDS · TO INPUTS"]});
+      }
     } else {
       var prow = [];
       boxUsed = bay.ports.some(function(p){ return !!used[p.id]; });
@@ -8780,12 +8847,12 @@ function flowBuildGraph(showAll, everyBox){
   var edges = [];
   linkList().forEach(function(l){
     var a = nodeOfEp[l.from], b = nodeOfEp[l.to];
-    if(a && b) edges.push({link:l, a:a.node, ra:a.row, b:b.node, rb:b.row});
+    if(a && b){ var e = {link:l, a:a.node, ra:a.row, pa:a.panel || 0, b:b.node, rb:b.row, pb:b.panel || 0}; flowEdgeEnds(e); edges.push(e); }
   });
-  nodes.forEach(function(nd){ nd.h = FLOW.HEAD_H + Math.max(1, nd.rows.length) * FLOW.ROW_H + 8; });
+  nodes.forEach(function(nd){ nd.h = flowNodeH(nd); });
   return {nodes:nodes, edges:edges, nodeOfEp:nodeOfEp};
 }
-function flowPinY(nd, row){ return nd.y + FLOW.HEAD_H + row.ri * FLOW.ROW_H + FLOW.ROW_H / 2; }
+function flowPinY(nd, row){ return nd.y + (nd.headH || FLOW.HEAD_H) + row.ri * FLOW.ROW_H + FLOW.ROW_H / 2; }
 function flowLayoutAuto(nodes, edges){
   var n = nodes.length, i, c;
   var out = [], inn = [];
@@ -8833,9 +8900,15 @@ function flowLayoutAuto(nodes, edges){
   // vertical tracks in the gutters between columns
   var gutters = []; for(c = 0; c <= C; c++) gutters.push([]);
   edges.forEach(function(e){
+    if(e.gut){ e.kind = "gut"; return; }
     var y1 = flowPinY(e.a, e.ra), y2 = flowPinY(e.b, e.rb);
-    if(e.b.col === e.a.col + 1){ e.kind = "z"; gutters[e.b.col].push({e:e, k:"tx", y:(y1 + y2) / 2}); }
-    else { e.kind = "lane"; gutters[e.a.col + 1].push({e:e, k:"xs", y:y1}); gutters[e.b.col].push({e:e, k:"xt", y:y2}); }
+    if(e.b.col === e.a.col + 1 && !e.ia && !e.ib){ e.kind = "z"; gutters[e.b.col].push({e:e, k:"tx", y:(y1 + y2) / 2}); }
+    else {
+      // an end on the gutter side of a split box gets its track inside that box's gutter (flowInnerTracks)
+      e.kind = "lane";
+      if(!e.ia) gutters[e.a.col + 1].push({e:e, k:"xs", y:y1});
+      if(!e.ib) gutters[e.b.col].push({e:e, k:"xt", y:y2});
+    }
   });
   var gw = [];
   gutters.forEach(function(items, g){
@@ -8857,13 +8930,32 @@ function flowLayoutAuto(nodes, edges){
 function flowAssignManual(nodes, edges){
   var pairs = {};
   edges.forEach(function(e){
-    var x1 = e.a.x + e.a.w, x2 = e.b.x, k = e.a.idx + ">" + e.b.idx;
+    if(e.gut){ e.kind = "gut"; return; }
+    var x1 = flowPinX(e.a, e.pa, "out"), x2 = flowPinX(e.b, e.pb, "in"), k = e.a.idx + ">" + e.b.idx;
     var n = pairs[k] = (pairs[k] || 0) + 1, step = (n - 1) % 9;
-    if(x2 - x1 >= 44){ e.kind = "z"; e.tx = Math.min(x2 - 14, Math.max(x1 + 14, (x1 + x2) / 2 + (step - 4) * FLOW.TRACK)); }
+    if(x2 - x1 >= 44 && !e.ia && !e.ib){ e.kind = "z"; e.tx = Math.min(x2 - 14, Math.max(x1 + 14, (x1 + x2) / 2 + (step - 4) * FLOW.TRACK)); }
     else { e.kind = "lane"; e.xs = x1 + 14 + step * FLOW.TRACK; e.xt = x2 - 14 - step * FLOW.TRACK; }
   });
 }
+// Tracks inside the gutter of each split box: patch cables between its own rows (T -> B) and the ends of longer
+// cables that leave from a top jack's gutter side or arrive at a bottom jack's gutter side.
+function flowInnerTracks(nodes, edges){
+  var per = {};
+  function add(nd, it){ (per[nd.id] = per[nd.id] || {nd:nd, items:[]}).items.push(it); }
+  edges.forEach(function(e){
+    if(e.kind === "gut"){ add(e.a, {e:e, k:"gx", y:Math.min(flowPinY(e.a, e.ra), flowPinY(e.b, e.rb))}); return; }
+    if(e.kind !== "lane") return;
+    if(e.ia) add(e.a, {e:e, k:"xs", y:flowPinY(e.a, e.ra)});
+    if(e.ib) add(e.b, {e:e, k:"xt", y:flowPinY(e.b, e.rb)});
+  });
+  Object.keys(per).forEach(function(key){
+    var p = per[key], nd = p.nd, room = Math.floor((FLOW.GUT - 24) / FLOW.TRACK) + 1, m = Math.max(1, Math.min(p.items.length, room));
+    p.items.sort(function(a, b){ return a.y - b.y; });
+    p.items.forEach(function(it, k){ it.e[it.k] = nd.x + nd.w / 2 + ((k % m) - (m - 1) / 2) * FLOW.TRACK; });
+  });
+}
 function flowFinishRoutes(nodes, edges){
+  flowInnerTracks(nodes, edges);
   var minY = Infinity, maxY = -Infinity;
   nodes.forEach(function(nd){ minY = Math.min(minY, nd.y); maxY = Math.max(maxY, nd.y + nd.h); });
   if(minY === Infinity){ minY = 0; maxY = 0; }
@@ -8882,8 +8974,8 @@ function flowFinishRoutes(nodes, edges){
     });
   });
   edges.forEach(function(e){
-    var x1 = e.a.x + e.a.w, y1 = flowPinY(e.a, e.ra), x2 = e.b.x, y2 = flowPinY(e.b, e.rb);
-    var pts = e.kind === "z" ? [[x1, y1], [e.tx, y1], [e.tx, y2], [x2, y2]] : [[x1, y1], [e.xs, y1], [e.xs, e.laneY], [e.xt, e.laneY], [e.xt, y2], [x2, y2]];
+    var x1 = flowPinX(e.a, e.pa, "out"), y1 = flowPinY(e.a, e.ra), x2 = flowPinX(e.b, e.pb, "in"), y2 = flowPinY(e.b, e.rb);
+    var pts = e.kind === "z" ? [[x1, y1], [e.tx, y1], [e.tx, y2], [x2, y2]] : e.kind === "gut" ? [[x1, y1], [e.gx, y1], [e.gx, y2], [x2, y2]] : [[x1, y1], [e.xs, y1], [e.xs, e.laneY], [e.xt, e.laneY], [e.xt, y2], [x2, y2]];
     e.pts = pts.filter(function(p, k){ return k === 0 || p[0] !== pts[k - 1][0] || p[1] !== pts[k - 1][1]; });
   });
 }
@@ -8986,6 +9078,13 @@ function flowSvg(model, opts){
       s += '<line x1="'+x+'" y1="'+y+'" x2="'+(x + 24)+'" y2="'+y+'" stroke="'+r.it.color+'" stroke-width="3" stroke-linecap="round"/>' +
         '<text x="'+(x + 32)+'" y="'+(y + 4)+'" font-family="'+FONT+'" font-size="12" fill="#ECEFED">'+escapeHtml(r.it.name)+' · '+r.it.n+'</text>';
     });
+    if(nodes.some(function(nd){ return nd.split && !nd.snake && nd.rows.some(function(r){ return r.cells[0] && r.cells[1]; }); })){
+      var kx = vbX + vbW - PAD - 222, ky = vbY + 46;
+      s += '<text x="'+kx+'" y="'+(ky + 3.5)+'" font-family="'+MONO+'" font-size="10" fill="#9BA2A0">T→B</text>' +
+        flowNormGlyph("normal", kx + 46, ky) + '<text x="'+(kx + 60)+'" y="'+(ky + 3.5)+'" font-family="'+MONO+'" font-size="10" fill="#9BA2A0">NORMAL</text>' +
+        flowNormGlyph("half-normal", kx + 122, ky) + '<text x="'+(kx + 136)+'" y="'+(ky + 3.5)+'" font-family="'+MONO+'" font-size="10" fill="#9BA2A0">HALF</text>' +
+        flowNormGlyph("thru", kx + 186, ky) + '<text x="'+(kx + 196)+'" y="'+(ky + 3.5)+'" font-family="'+MONO+'" font-size="10" fill="#9BA2A0">THRU</text>';
+    }
     if(vis.some(function(e){ return e.link.clk; })){
       s += '<text x="'+(vbX + vbW - PAD)+'" y="'+(vbY + 70)+'" text-anchor="end" font-family="'+MONO+'" font-size="10" fill="#9BA2A0">DASHED = CARRIES CLOCK</text>';
     }
@@ -9003,15 +9102,54 @@ function flowSvg(model, opts){
     inColor[e.link.to] = cableColor(e.link);
     if(!outColor[e.link.from]) outColor[e.link.from] = cableColor(e.link);
   });
+  function splitFrame(nd){
+    // header across the top, then two panels; the gutter between them stays open so cables patched across show through
+    var X = nd.x, Y = nd.y, W = nd.w, H = nd.h, P = nd.pw, PY = Y + FLOW.HEAD_H, r = 6, q = 4;
+    var path = 'M'+(X+r)+' '+Y+' H'+(X+W-r)+' Q'+(X+W)+' '+Y+' '+(X+W)+' '+(Y+r)+' V'+(Y+H-r)+' Q'+(X+W)+' '+(Y+H)+' '+(X+W-r)+' '+(Y+H)+
+      ' H'+(X+W-P+r)+' Q'+(X+W-P)+' '+(Y+H)+' '+(X+W-P)+' '+(Y+H-r)+' V'+(PY+q)+' Q'+(X+W-P)+' '+PY+' '+(X+W-P-q)+' '+PY+
+      ' H'+(X+P+q)+' Q'+(X+P)+' '+PY+' '+(X+P)+' '+(PY+q)+' V'+(Y+H-r)+' Q'+(X+P)+' '+(Y+H)+' '+(X+P-r)+' '+(Y+H)+
+      ' H'+(X+r)+' Q'+X+' '+(Y+H)+' '+X+' '+(Y+H-r)+' V'+(Y+r)+' Q'+X+' '+Y+' '+(X+r)+' '+Y+' Z';
+    return '<path class="flow-split" d="'+path+'" fill="#2E3134" stroke="#454A4D"/>' +
+      '<rect x="'+X+'" y="'+Y+'" width="5" height="'+H+'" rx="2" fill="'+(nd.color || "#5E6567")+'"/>' +
+      '<line x1="'+(X+8)+'" y1="'+(PY+FLOW.PANEL_H)+'" x2="'+(X+P-6)+'" y2="'+(PY+FLOW.PANEL_H)+'" stroke="#3C4144"/>' +
+      '<line x1="'+(X+W-P+6)+'" y1="'+(PY+FLOW.PANEL_H)+'" x2="'+(X+W-6)+'" y2="'+(PY+FLOW.PANEL_H)+'" stroke="#3C4144"/>' +
+      '<text class="flow-panel-head" x="'+(X+14)+'" y="'+(PY+11)+'" font-family="'+MONO+'" font-size="8" letter-spacing=".4" fill="#4FC79A">'+escapeHtml(nd.panels[0])+'</text>' +
+      '<text class="flow-panel-head" x="'+(X+W-P+10)+'" y="'+(PY+11)+'" font-family="'+MONO+'" font-size="8" letter-spacing=".4" fill="#E5A63C">'+escapeHtml(nd.panels[1])+'</text>';
+  }
+  function splitRows(nd){
+    var t = '', gx = nd.x + nd.w / 2;
+    nd.rows.forEach(function(r){
+      var yc = flowPinY(nd, r);
+      r.cells.forEach(function(c, k){
+        if(!c) return;
+        var id = c.ep.id, px = k ? nd.x + nd.w - nd.pw : nd.x, inX = flowPinX(nd, k, "in"), outX = flowPinX(nd, k, "out");
+        if(!exp && rowSel[id]) t += '<rect x="'+(px + 2)+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+(nd.pw - 4)+'" height="'+FLOW.ROW_H+'" rx="3" fill="rgba(79,199,154,.16)" stroke="#4FC79A" stroke-opacity=".75"/>';
+        if(!exp && nd.pickView && (c.anchor || c.pick)){
+          t += c.anchor
+            ? '<rect x="'+(px + 2)+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+(nd.pw - 4)+'" height="'+FLOW.ROW_H+'" rx="3" fill="rgba(229,166,60,.18)" stroke="#E5A63C" stroke-opacity=".9"/>'
+            : '<rect x="'+(px + 2)+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+(nd.pw - 4)+'" height="'+FLOW.ROW_H+'" rx="3" fill="rgba(79,199,154,.10)" stroke="#4FC79A" stroke-opacity=".55"/>';
+        }
+        // the outer jack always shows; the one facing the gutter only when a cable uses it
+        var ci = inColor[id], co = outColor[id];
+        if(!k || ci) t += '<circle data-pin="in" cx="'+inX+'" cy="'+yc+'" r="4" fill="'+(ci || "#24272A")+'" stroke="'+(ci || "#6B7173")+'" stroke-width="1.5"/>';
+        if(k || co) t += '<circle data-pin="out" cx="'+outX+'" cy="'+yc+'" r="4" fill="'+(co || "#24272A")+'" stroke="'+(co || "#6B7173")+'" stroke-width="1.5"/>';
+        t += '<text x="'+(px + (k ? 11 : 14))+'" y="'+(yc + 3.5)+'" font-family="'+FONT+'" font-size="10" fill="#ECEFED">'+escapeHtml(fTrunc(c.label, 25))+'</text>';
+        if(!exp && (!nd.pickView || c.pick)) t += '<rect class="flow-row-hit" data-flow-eps="'+escapeAttr(id)+'" x="'+px+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+nd.pw+'" height="'+FLOW.ROW_H+'" fill="transparent" pointer-events="all"/>';
+      });
+      if(!nd.snake && r.norm && r.cells[0] && r.cells[1]) t += flowNormGlyph(r.norm, gx, yc);
+    });
+    return t;
+  }
   nodes.forEach(function(nd){
     s += '<g' + (nd.ctx ? ' opacity=".45"' : '') + (exp ? '' : ' class="flow-node" data-flow-node="'+escapeAttr(nd.id)+'"') + '>';
     if(!exp) s += '<title>' + escapeHtml(nd.title + " — " + nd.sub) + '</title>';
-    s += '<rect x="'+nd.x+'" y="'+nd.y+'" width="'+nd.w+'" height="'+nd.h+'" rx="6" fill="#2E3134" stroke="#454A4D"/>' +
-      '<rect x="'+nd.x+'" y="'+nd.y+'" width="5" height="'+nd.h+'" rx="2" fill="'+(nd.color || "#5E6567")+'"/>' +
+    s += (nd.split ? splitFrame(nd) : '<rect x="'+nd.x+'" y="'+nd.y+'" width="'+nd.w+'" height="'+nd.h+'" rx="6" fill="#2E3134" stroke="#454A4D"/>' +
+      '<rect x="'+nd.x+'" y="'+nd.y+'" width="5" height="'+nd.h+'" rx="2" fill="'+(nd.color || "#5E6567")+'"/>') +
       (!exp && !nd.pickView && ui.flowBox === nd.id ? '<rect x="'+(nd.x - 2)+'" y="'+(nd.y - 2)+'" width="'+(nd.w + 4)+'" height="'+(nd.h + 4)+'" rx="8" fill="none" stroke="#4FC79A" stroke-width="2"/>' : '') +
       '<text x="'+(nd.x + 14)+'" y="'+(nd.y + 14)+'" font-family="'+FONT+'" font-weight="700" font-size="12" fill="#ECEFED">'+escapeHtml(fTrunc(nd.title, 34))+'</text>' +
       '<text x="'+(nd.x + 14)+'" y="'+(nd.y + 25)+'" font-family="'+MONO+'" font-size="8.5" fill="#9BA2A0">'+escapeHtml(fTrunc(nd.sub.toUpperCase(), 40))+'</text>';
-    nd.rows.forEach(function(r){
+    if(nd.split) s += splitRows(nd);
+    else nd.rows.forEach(function(r){
       var yc = flowPinY(nd, r);
       var rowEps = [];
       if(r.l) rowEps.push(r.l.id);
@@ -9138,6 +9276,17 @@ function flowPickModel(){
   g.nodes.forEach(function(nd){
     var rows = [];
     nd.rows.forEach(function(r){
+      if(r.cells){
+        var cells = r.cells.map(function(c){
+          if(!c) return null;
+          if(c.ep.id === anchor) return {ep:c.ep, label:c.label, anchor:true};
+          return ok(c.ep) ? {ep:c.ep, label:c.label, pick:true} : null;
+        });
+        if(!cells[0] && !cells[1]) return;
+        cells.forEach(function(c){ if(c && c.pick) picks++; });
+        rows.push({cells:cells, norm:r.norm, jack:r.jack});
+        return;
+      }
       var isAnchor = (r.l && r.l.id === anchor) || (r.r && r.r.id === anchor);
       if(isAnchor){ rows.push({l:r.l, r:r.r, ll:r.ll, rl:r.rl, label:r.label, anchor:true, pick:false}); return; }
       var lOk = ok(r.l), rOk = ok(r.r);
@@ -9146,9 +9295,10 @@ function flowPickModel(){
       picks++;
     });
     if(!rows.length) return;
+    if(nd.snake) rows = flowRezip(rows);
     nd.rows = rows; nd.pickView = true;
     rows.forEach(function(r, i){ r.ri = i; });
-    nd.h = FLOW.HEAD_H + rows.length * FLOW.ROW_H + 8;
+    nd.h = flowNodeH(nd);
     nd.idx = nodes.length; nodes.push(nd);
   });
   // gear first, then the long patchbays, so the pieces you're most likely after are near the top
@@ -9214,7 +9364,7 @@ function renderFlowTab(host){
     '<button type="button" class="btn btn-sm" data-flow-export title="Export the diagram as a picture, or just part of it — by gear type, device group, cable type or piece">Export…</button>' +
     (function(){ var n = flowUnconnectedGear(m).length; return n ? '<button type="button" class="btn btn-sm" data-flow-unconn title="Pieces of gear that have no cables yet, so no box here">Unconnected gear ('+n+')</button>' : ''; })() +
     '<span class="clk-sum" id="flowSummary">'+m.nodes.length+(m.nodes.length === 1 ? ' box' : ' boxes')+' · '+total+(total === 1 ? ' cable' : ' cables')+(counts[""] ? ' · '+counts[""]+' untyped' : '')+'</span>' +
-    '</div><div class="flow-chips">' + chips + '</div>' +
+    '</div><div class="flow-chips">' + chips + flowNormKey(m) + '</div>' +
     (!ro && total && counts[""] === total && allTypes.length ? '<p class="flow-hint">None of these cables has a type yet. Click a box (or a cable) in the diagram, then choose a cable type in the Inspector.</p>' : '');
   if(!m.edges.length){
     html += '<div class="clk-empty"><p>No connections to draw yet. Link ports and gear channels (in the Inspector’s Signal flow section) and they will appear here as cables.</p></div></div>';
@@ -9553,15 +9703,31 @@ function flowSubsetGraph(plan){
     });
   }
   var touched = {};
-  keep.forEach(function(e){ touched[e.a.id] = true; touched[e.b.id] = true; e.ra._fx = true; e.rb._fx = true; });
+  keep.forEach(function(e){
+    touched[e.a.id] = true; touched[e.b.id] = true; e.ra._fx = true; e.rb._fx = true;
+    if(e.ra.cells) e.ra.cells[e.pa]._fx = true;
+    if(e.rb.cells) e.rb.cells[e.pb]._fx = true;
+  });
   var keepRows = scope === "all" && !!ui.flowShowAll;
   var out = nodes.filter(function(nd){ return touched[nd.id]; });
   out.forEach(function(nd, i){
     nd.idx = i;
-    if(!keepRows) nd.rows = nd.rows.filter(function(r){ return r._fx; });
+    if(!keepRows){
+      nd.rows = nd.rows.filter(function(r){ return r._fx; });
+      if(nd.split){
+        // only the jacks this picture is about: the other half of a pair drops out (and with it the normalling mark)
+        nd.rows.forEach(function(r){ r.cells = r.cells.map(function(c){ return c && c._fx ? c : null; }); });
+        if(nd.snake) nd.rows = flowRezip(nd.rows);
+      }
+    }
     nd.rows.forEach(function(r, ri){ r.ri = ri; });
-    nd.h = FLOW.HEAD_H + Math.max(1, nd.rows.length) * FLOW.ROW_H + 8;
+    nd.h = flowNodeH(nd);
     if(chosen && !chosen[nd.id]) nd.ctx = true;
+  });
+  keep.forEach(function(e){
+    var ca = e.ra.cells && e.ra.cells[e.pa], cb = e.rb.cells && e.rb.cells[e.pb];
+    if(ca && ca._line) e.ra = ca._line;
+    if(cb && cb._line) e.rb = cb._line;
   });
   return {nodes:out, edges:keep};
 }
