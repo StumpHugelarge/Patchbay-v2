@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Patch·Configurator v5.9 BETA</title>
+<title>Patch·Configurator v5.10 BETA</title>
 <meta name="claude:search" content="Patch·Configurator is a patchbay and studio-rack labelling tool with tabs for XLR bays, TRS patchbays, racks, 500 series chassis, snakes, a clock map and a signal-flow diagram. You label jacks, place gear, draw cables between ports and export pictures, CSV lists and shareable links. Dark, studio-style interface; similar to a patch sheet or signal-flow chart maker.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <style>
@@ -127,6 +127,16 @@
   .section-tab[aria-selected="true"]{background:var(--accent); color:var(--accent-ink);}
   .section-tab:not([aria-selected="true"]):hover{background:var(--metal-cell); color:var(--ink);}
   .topbar-meta{display:flex; align-items:center; gap:14px;}
+  .nav-back{appearance:none; display:inline-flex; align-items:center; gap:6px; padding:8px 14px; border-radius:999px; border:1px solid var(--accent);
+    background:var(--accent-soft); color:var(--ink); font-family:var(--font-mono); font-weight:600; font-size:12px; letter-spacing:.05em; text-transform:uppercase;
+    cursor:pointer; white-space:nowrap; animation:navBackIn .25s ease-out;}
+  .nav-back:hover{background:var(--accent); color:var(--accent-ink);}
+  .nav-back-bar{position:sticky; top:0; z-index:6; display:flex; margin:-8px 0 10px; pointer-events:none;}
+  .nav-back-bar[hidden]{display:none;}
+  .nav-back-bar .nav-back{pointer-events:auto; box-shadow:var(--shadow-2);}
+  @keyframes navBackIn{from{opacity:0; transform:translateX(8px);} to{opacity:1; transform:none;}}
+  @keyframes flowFlash{0%,100%{opacity:1;} 50%{opacity:.3;}}
+  .flow-flash{animation:flowFlash .45s ease-in-out 3;}
   .save-status{font-family:var(--font-mono); font-size:11.5px; color:var(--ink-faint); letter-spacing:.03em; display:flex; align-items:center; gap:6px;}
   .save-status .dot{width:6px;height:6px;border-radius:50%;background:var(--ink-faint);}
   .save-status.dirty .dot{background:var(--accent);}
@@ -791,7 +801,7 @@
     .workspace{display:block !important;}
     .stage{overflow:visible !important; padding:0 !important; background:none !important;}
     .panel-scroll{overflow:visible !important;}
-    .topbar,.shared-bar,.stage-toolbar,.inspector,#toastHost,#modalHost,.menu,.rack-toolbar,.flow-bar,.flow-hint,
+    .topbar,.shared-bar,.nav-back-bar,.stage-toolbar,.inspector,#toastHost,#modalHost,.menu,.rack-toolbar,.flow-bar,.flow-hint,
     .compare-picker,.bay-only .icon-btn,.search-results{display:none !important;}
     .print-head{display:flex; justify-content:space-between; align-items:baseline; gap:12px; border-bottom:2px solid #000; padding:0 0 4px; margin:0 0 10px; font-family:var(--font-mono);}
     .print-head b{font-family:var(--font-display); font-size:18px; letter-spacing:.02em; text-transform:uppercase;}
@@ -816,7 +826,7 @@
     <div class="topbar-left">
       <div class="brand">
         <span class="eyebrow">Carter's Studio Tools <span class="beta-badge" id="betaBadge" hidden title="Beta build: saves to its own storage, separate from your stable projects">Beta</span></span>
-        <span class="brand-mark">Patch<span>·</span>Configurator v5.9</span>
+        <span class="brand-mark">Patch<span>·</span>Configurator v5.10</span>
       </div>
       <div class="menu-wrap">
         <button class="btn btn-sm project-btn" id="projectBtn" type="button" aria-haspopup="true" aria-expanded="false" title="Projects"><span class="project-name" id="projectName">Project</span><span class="project-caret">▾</span></button>
@@ -846,6 +856,7 @@
 
   <div class="workspace" id="workspace">
     <main class="stage" id="stage">
+      <div class="nav-back-bar" id="navBackBar" hidden><button class="nav-back" id="navBackBtn" type="button"></button></div>
       <div class="print-head" id="printHead" aria-hidden="true"></div>
       <div class="stage-toolbar">
         <div class="bay-tabs bay-only" id="bayTabs" role="tablist" aria-label="Bays"></div>
@@ -2276,6 +2287,8 @@ var ui = {
   flowFocus: null,      // diagram: the cable(s) whose whole path is lit (a list of cable ids)
   flowRowSel: {},       // diagram: ids of the jacks in the port row that was clicked
   flowBox: null,        // diagram: the box (gear or bay id) whose editor is open in the Inspector
+  flowPos: null,        // diagram: {sl, st} — where its scroll was, so coming back lands in the same place
+  navBack: null,        // where a jump to another tab came from (see navSnapshot), for the Back pill
   clockBox: null,       // clock tab: the piece whose editor is open in the Inspector
   patchAfterAdd: true,  // Add gear: offer "Patch it in…" straight away
   flowLegendAll: false, // diagram legend: also list cable types that have no cables yet
@@ -2948,9 +2961,11 @@ function renderSectionTabs(){
     host.scrollLeft = Math.max(0, activeTab.offsetLeft - (host.clientWidth - activeTab.offsetWidth) / 2);
   }
   updateTabFade();
+  renderNavBack();
   Array.prototype.forEach.call(host.querySelectorAll(".section-tab"), function(btn){
     btn.addEventListener("click", function(){
       ui.section = btn.getAttribute("data-type");
+      ui.navBack = null;
       if(!isGearSection(ui.section) && ui.viewMode === "compare"){
         ui.viewMode = "compact";
         try{ localStorage.setItem(VIEWMODE_KEY, "compact"); }catch(e){ /* ignore */ }
@@ -4288,7 +4303,7 @@ function openNoChannelGear(){
 }
 function renderPickBanner(){
   var el = document.getElementById("pickBanner");
-  if(!ui.pick){ if(el) el.remove(); document.body.classList.remove("is-picking"); return; }
+  if(!ui.pick){ if(el) el.remove(); document.body.classList.remove("is-picking"); renderNavBack(); return; }
   var ep = getEndpoint(ui.pick.epId);
   var who = ep ? (epLabel(ep) || epWhere(ep)) : "this connection";
   if(!el){
@@ -4304,6 +4319,7 @@ function renderPickBanner(){
   var pdb = document.getElementById("pickDiagramBtn");
   if(pdb) pdb.addEventListener("click", function(){ ui.section = "flow"; renderAll(); });
   document.body.classList.add("is-picking");
+  renderNavBack();
 }
 function startPick(epId, role){
   if(!getEndpoint(epId)) return;
@@ -4341,7 +4357,7 @@ function completePick(targetId){
   ui.pick = null;
   renderPickBanner();
   if(back === "flow" || back === "clock"){ ui.section = back; renderAll(); } // started in the Diagram: stay there
-  else jumpToEndpoint(anchor);
+  else { navQuiet = true; try{ jumpToEndpoint(anchor); } finally { navQuiet = false; } }
   offerCascade(role === "to" ? anchor : targetId, role === "to" ? targetId : anchor);
 }
 function handlePickPort(portId){ completePick(portId); }
@@ -4997,23 +5013,30 @@ function flowRowOpen(ep, total){
 function flowTraceToggleHtml(){
   return '<label class="flow-trace"><input type="checkbox" data-flow-trace' + (ui.showTrace ? ' checked' : '') + ' /> Highlight the path on screen</label>';
 }
+function showInDiagramBtnHtml(eps){
+  var set = {};
+  eps.forEach(function(x){ set[x] = true; });
+  var any = linkList().some(function(l){ return set[l.from] || set[l.to]; });
+  return '<button type="button" class="btn btn-sm" data-show-diagram' + (any ? ' title="Open the Diagram on this, with its cables traced"' : ' disabled title="No cables yet, so it isn’t in the Diagram"') + '>Show in Diagram</button>';
+}
 function flowPanelHtml(kind, id){
   if(kind === "port"){
     var ep = getEndpoint(id);
     if(!ep) return "";
-    return '<div class="flow-panel" data-fp-kind="port" data-fp-id="'+escapeAttr(id)+'"><div class="flow-head"><h3>Signal flow</h3>' + flowTraceToggleHtml() + '</div>' +
+    return '<div class="flow-panel" data-fp-kind="port" data-fp-id="'+escapeAttr(id)+'"><div class="flow-head"><h3>Signal flow</h3>' + flowTraceToggleHtml() + showInDiagramBtnHtml([id]) + '</div>' +
       '<div class="flow-rows">' + flowRowHtml(ep, false) + '</div></div>';
   }
   if(kind === "slot"){
     var pj = parseSlotJack(id), epIn = pj && getEndpoint(slotJackId(pj.bayId, pj.slot, "in")), epOut = pj && getEndpoint(slotJackId(pj.bayId, pj.slot, "out"));
     if(!epIn || !epOut) return "";
-    return '<div class="flow-panel" data-fp-kind="slot" data-fp-id="'+escapeAttr(id)+'"><div class="flow-head"><h3>Signal flow</h3>' + flowTraceToggleHtml() + '</div>' +
+    return '<div class="flow-panel" data-fp-kind="slot" data-fp-id="'+escapeAttr(id)+'"><div class="flow-head"><h3>Signal flow</h3>' + flowTraceToggleHtml() + showInDiagramBtnHtml([epIn.id, epOut.id]) + '</div>' +
       '<div class="flow-rows">' + flowRowHtml(epIn, true, flowRowOpen(epIn, 2)) + flowRowHtml(epOut, true, flowRowOpen(epOut, 2)) + '</div></div>';
   }
   var hit = findGear(id);
   if(!hit) return "";
   var g = hit.gear, chans = gearChannelEndpoints(g);
   return '<div class="flow-panel" data-fp-kind="gear" data-fp-id="'+escapeAttr(id)+'"><div class="flow-head"><h3>Channels &amp; signal flow</h3>' +
+    (chans.length ? showInDiagramBtnHtml(chans.map(function(x){ return x.id; })) : '') +
     '<div class="chan-row"><label>Inputs <input type="number" id="gearInsInput" min="0" max="'+MAX_GEAR_CH+'" value="'+(g.ins || 0)+'" /></label>' +
     '<label>Outputs <input type="number" id="gearOutsInput" min="0" max="'+MAX_GEAR_CH+'" value="'+(g.outs || 0)+'" /></label>' +
     '<button type="button" class="btn btn-sm" data-add-clock="in" title="Adds an input marked as clock — for word clock, ADAT sync…">+ Clock in</button>' +
@@ -5059,6 +5082,8 @@ function wireFlowPanel(){
       });
       return;
     }
+    var sidBtn = e.target.closest("[data-show-diagram]");
+    if(sidBtn){ flowShowInDiagram(panel.getAttribute("data-fp-kind"), panel.getAttribute("data-fp-id")); return; }
     var bulkCt = e.target.closest("[data-bulk-ct]");
     if(bulkCt){ var bhit = findGear(panel.getAttribute("data-fp-id")); if(bhit) openGearCableTypeDialog(bhit.gear); return; }
     var crBtn = e.target.closest("[data-connect-range]");
@@ -5781,6 +5806,7 @@ function addProjectFromState(st){
   return id;
 }
 function resetProjectUi(){
+  ui.navBack = null; ui.flowPos = null;
   ui.section = "xlr"; ui.activeBay = {}; ui.compareIds = {}; ui.highlightGroup = null; cancelPickSilently();
   clearSelectionSilently();
   ui.search = {q:"", results:[], active:0};
@@ -7762,9 +7788,117 @@ function renderSearchResults(){
       '<span class="hit-sub">'+highlightHtml(r.sub, terms)+'</span></button>';
   }).join("");
 }
+/* ---------- getting back after a jump to another tab ---------- */
+// A jump (Show in rack, Open bay, Show in Diagram, a search result…) that changes tabs remembers where you were;
+// the pill beside the tabs takes you back to that exact place. Clicking a tab yourself forgets it.
+var navQuiet = false;
+function navSnapshot(){
+  var stage = document.getElementById("stage"), ps = document.querySelector(".panel-scroll"), fs = document.getElementById("flowScroll");
+  function copy(o){ var c = {}; Object.keys(o || {}).forEach(function(k){ c[k] = o[k]; }); return c; }
+  return {
+    section:ui.section, bayId:ui.activeBay[ui.section] || null, selection:(ui.selection || []).slice(), anchor:ui.anchor,
+    stageTop:stage ? stage.scrollTop : 0, winY:window.scrollY || 0, panelX:ps ? ps.scrollLeft : 0, clockBox:ui.clockBox || null,
+    flow:ui.section === "flow" ? {sel:copy(ui.flowSel), rowSel:copy(ui.flowRowSel), focus:ui.flowFocus ? ui.flowFocus.slice() : null, box:ui.flowBox,
+      pos:fs ? {sl:fs.scrollLeft, st:fs.scrollTop} : ui.flowPos, zoom:ui.flowZoom} : null
+  };
+}
+// call just before a jump switches tabs
+function navLeave(toSection){
+  if(navQuiet || ui.pick || toSection === ui.section) return;
+  ui.navBack = navSnapshot();
+}
+function navSectionLabel(sec){
+  var t = SECTION_TYPES.filter(function(x){ return x.type === sec; })[0];
+  return t ? t.label : sec;
+}
+function renderNavBack(){
+  var btn = document.getElementById("navBackBtn"), bar = document.getElementById("navBackBar");
+  if(!btn || !bar) return;
+  var b = ui.navBack, show = !!b && b.section !== ui.section && !ui.pick;
+  bar.hidden = !show;
+  if(!show) return;
+  var bay = b.bayId ? getBay(b.bayId) : null, where = navSectionLabel(b.section) + (bay && b.section !== "flow" && b.section !== "clock" ? " · " + bay.name : "");
+  btn.innerHTML = '<span aria-hidden="true">←</span> Back to ' + escapeHtml(navSectionLabel(b.section));
+  btn.title = "Go back to " + where + ", where you left off";
+  btn.onclick = navGoBack;
+}
+function navGoBack(){
+  var b = ui.navBack;
+  if(!b) return;
+  ui.navBack = null;
+  if(ui.pick) cancelPickSilently();
+  ui.section = b.section;
+  if(b.bayId && getBay(b.bayId)) ui.activeBay[b.section] = b.bayId;
+  ui.selection = b.selection.slice(); ui.anchor = b.anchor;
+  if(b.section === "clock") ui.clockBox = b.clockBox;
+  if(b.flow){
+    var live = {};
+    linkList().forEach(function(l){ live[l.id] = true; });
+    ui.flowSel = {}; Object.keys(b.flow.sel).forEach(function(k){ if(live[k]) ui.flowSel[k] = true; });
+    ui.flowRowSel = {}; Object.keys(b.flow.rowSel).forEach(function(k){ if(getEndpoint(k)) ui.flowRowSel[k] = true; });
+    var foc = b.flow.focus ? b.flow.focus.filter(function(k){ return live[k]; }) : [];
+    ui.flowFocus = foc.length ? foc : null;
+    ui.flowBox = b.flow.box && (findGear(b.flow.box) || getBay(b.flow.box)) ? b.flow.box : null;
+    ui.flowZoom = b.flow.zoom; ui.flowPos = b.flow.pos;
+  }
+  renderAll();
+  var stage = document.getElementById("stage"), ps = document.querySelector(".panel-scroll");
+  if(stage) stage.scrollTop = b.stageTop;
+  if(ps) ps.scrollLeft = b.panelX;
+  try{ window.scrollTo(0, b.winY); }catch(e){ /* ignore */ }
+}
+// Opens the Diagram on a port, a 500 series slot or a piece of gear: its box is ringed, its cables picked and traced.
+function flowShowInDiagram(kind, id){
+  var eps = [], nodeId = null;
+  if(kind === "port"){ var ep = getEndpoint(id); if(!ep) return; eps = [id]; nodeId = ep.bay.id; }
+  else if(kind === "slot"){ var pj = parseSlotJack(id); if(!pj) return; eps = [slotJackId(pj.bayId, pj.slot, "in"), slotJackId(pj.bayId, pj.slot, "out")]; nodeId = pj.bayId; }
+  else { var hit = findGear(id); if(!hit) return; eps = gearChannelEndpoints(hit.gear).map(function(x){ return x.id; }); nodeId = id; }
+  var set = {};
+  eps.forEach(function(x){ set[x] = true; });
+  var links = linkList().filter(function(l){ return set[l.from] || set[l.to]; });
+  if(!links.length){ showToast("No cables yet, so it isn’t in the Diagram.", "error"); return; }
+  navLeave("flow");
+  if(ui.pick) cancelPickSilently();
+  links.forEach(function(l){ if(ui.flowHidden[l.ct || ""]) delete ui.flowHidden[l.ct || ""]; });
+  ui.section = "flow";
+  clearSelectionSilently();
+  ui.flowSel = {}; ui.flowRowSel = {};
+  links.forEach(function(l){ ui.flowSel[l.id] = true; });
+  if(kind !== "gear") eps.forEach(function(x){ ui.flowRowSel[x] = true; });
+  ui.flowFocus = links.map(function(l){ return l.id; });
+  ui.flowBox = nodeId;
+  renderAll();
+  flowReveal(nodeId, kind === "gear" ? null : eps);
+}
+// scrolls the Diagram so a box (or one of its rows) sits in the middle, and makes it blink
+function flowReveal(nodeId, epIds){
+  var m = ui.flowModel, sc = document.getElementById("flowScroll"), svg = document.getElementById("flowSvg");
+  if(!m || !sc || !svg) return false;
+  var nd = m.nodes.filter(function(n){ return n.id === nodeId; })[0];
+  if(!nd) return false;
+  var x = nd.x + nd.w / 2, y = nd.y + nd.h / 2;
+  if(epIds && epIds.length){
+    nd.rows.some(function(r){
+      var hitRow = r.cells ? r.cells.some(function(c){ return c && epIds.indexOf(c.ep.id) !== -1; }) : ((r.l && epIds.indexOf(r.l.id) !== -1) || (r.r && epIds.indexOf(r.r.id) !== -1));
+      if(hitRow) y = flowPinY(nd, r);
+      return hitRow;
+    });
+  }
+  var vb = svg.viewBox.baseVal, rr = svg.getBoundingClientRect(), sr = sc.getBoundingClientRect(), k = vb.width ? rr.width / vb.width : 1;
+  var offX = rr.left - sr.left + sc.scrollLeft, offY = rr.top - sr.top + sc.scrollTop;
+  sc.scrollLeft = Math.max(0, offX + (x - vb.x) * k - sc.clientWidth / 2);
+  sc.scrollTop = Math.max(0, offY + (y - vb.y) * k - sc.clientHeight / 2);
+  ui.flowPos = {sl:sc.scrollLeft, st:sc.scrollTop};
+  try{ sc.scrollIntoView({block:"nearest"}); }catch(e){ /* ignore */ }
+  var g = null;
+  Array.prototype.forEach.call(svg.querySelectorAll("[data-flow-node]"), function(el){ if(el.getAttribute("data-flow-node") === nodeId) g = el; });
+  if(g){ g.classList.add("flow-flash"); setTimeout(function(){ if(g) g.classList.remove("flow-flash"); }, 1500); }
+  return true;
+}
 function jumpToResult(r){
   var bay = getBay(r.bayId);
   if(!bay) return;
+  navLeave(bay.type);
   ui.section = bay.type;
   if(ui.viewMode === "compare"){
     if(!isGearBay(bay)){ ui.viewMode = "compact"; try{ localStorage.setItem(VIEWMODE_KEY, "compact"); }catch(e){ /* ignore */ } }
@@ -9338,6 +9472,7 @@ function renderFlowPick(host, sl, st){
 function renderFlowTab(host){
   var prev = document.getElementById("flowScroll"), sl = prev ? prev.scrollLeft : 0, st = prev ? prev.scrollTop : 0;
   if(ui.pick){ renderFlowPick(host, sl, st); return; }
+  var prevNormal = !!prev && !document.querySelector(".flow-picking");
   var m = flowModel(), ro = !!ui.readOnly, manual = m.mode === "manual";
   ui.flowModel = m;
   document.body.classList.toggle("flow-manual", manual && !ro);
@@ -9372,7 +9507,10 @@ function renderFlowTab(host){
   } else {
     html += '<div class="flow-scroll" id="flowScroll"><div id="flowSvgHost">' + flowSvg(m, {}).svg + '</div></div></div>';
     host.innerHTML = html;
-    var sc = document.getElementById("flowScroll"); sc.scrollLeft = sl; sc.scrollTop = st;
+    var sc = document.getElementById("flowScroll");
+    if(!prevNormal && ui.flowPos){ sl = ui.flowPos.sl; st = ui.flowPos.st; }   // back from another tab: same place as before
+    sc.scrollLeft = sl; sc.scrollTop = st;
+    sc.addEventListener("scroll", function(){ ui.flowPos = {sl:sc.scrollLeft, st:sc.scrollTop}; });
   }
   host.onclick = flowTabClick;
   host.onchange = flowTabChange;
@@ -10071,6 +10209,7 @@ function renderAll(){
   renderSharedBar();
   applyReadOnlyLocks();
   if(ui.pick) renderPickBanner();
+  renderNavBack();
 }
 function init(){
   if(CHANNEL === "beta"){
