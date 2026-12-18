@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Patch·Configurator v5.10 BETA</title>
+<title>Patch·Configurator v5.11 BETA</title>
 <meta name="claude:search" content="Patch·Configurator is a patchbay and studio-rack labelling tool with tabs for XLR bays, TRS patchbays, racks, 500 series chassis, snakes, a clock map and a signal-flow diagram. You label jacks, place gear, draw cables between ports and export pictures, CSV lists and shareable links. Dark, studio-style interface; similar to a patch sheet or signal-flow chart maker.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <style>
@@ -826,7 +826,7 @@
     <div class="topbar-left">
       <div class="brand">
         <span class="eyebrow">Carter's Studio Tools <span class="beta-badge" id="betaBadge" hidden title="Beta build: saves to its own storage, separate from your stable projects">Beta</span></span>
-        <span class="brand-mark">Patch<span>·</span>Configurator v5.10</span>
+        <span class="brand-mark">Patch<span>·</span>Configurator v5.11</span>
       </div>
       <div class="menu-wrap">
         <button class="btn btn-sm project-btn" id="projectBtn" type="button" aria-haspopup="true" aria-expanded="false" title="Projects"><span class="project-name" id="projectName">Project</span><span class="project-caret">▾</span></button>
@@ -1084,6 +1084,11 @@ function applyTheme(explicit){
   }
   updateThemeBtn();
   renderAppearanceMenu();
+  flowThemeChanged();
+}
+// the Diagram is drawn in the app's light or dark mode, so it redraws when that changes
+function flowThemeChanged(){
+  try{ if(ui && ui.section === "flow" && document.getElementById("flowScroll")) renderGrid(); }catch(e){ /* not started yet */ }
 }
 function applyScheme(id){
   if(id && id !== "green" && SCHEMES.some(function(s){ return s.id === id; })){
@@ -1098,6 +1103,7 @@ function initTheme(){
   try{ stored = localStorage.getItem(THEME_KEY); storedScheme = localStorage.getItem(SCHEME_KEY); }catch(e){ /* ignore */ }
   applyScheme(storedScheme);
   applyTheme(stored === "light" || stored === "dark" ? stored : null);
+  try{ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function(){ if(!document.documentElement.getAttribute("data-theme")) flowThemeChanged(); }); }catch(e){ /* older browsers */ }
   var btn = document.getElementById("themeToggleBtn");
   var menu = document.getElementById("appearanceMenu");
   if(btn){
@@ -5477,12 +5483,11 @@ function renderMenus(){
     '<div class="menu-label">Pictures</div>' +
     '<button type="button" data-act="export-pictures">Bays, racks &amp; master sheet…</button>' +
     (sec === "flow" ? '<div class="menu-label">Signal flow diagram</div>' +
-      '<button type="button" data-act="export-diagram">Picture — PNG, JPG or SVG…</button>' +
+      '<button type="button" data-act="export-diagram">Picture — PNG, JPG, SVG or PDF…</button>' +
       '<button type="button" data-act="export-cable-list">Cable list — CSV</button>' +
       '<button type="button" data-act="export-cable-totals">Cable totals — CSV</button>' : '') +
     (sec === "clock" ? '<div class="menu-label">Clock map</div>' +
-      '<button type="button" data-act="export-clock-png">Image — PNG</button>' +
-      '<button type="button" data-act="export-clock-jpg">Image — JPG</button>' +
+      '<button type="button" data-act="export-clock-pic">Picture — PNG, JPG or PDF…</button>' +
       '<button type="button" data-act="export-clock-csv">Clock map — CSV</button>' : '') +
     '<div class="menu-divider"></div>' +
     '<div class="menu-label">Data</div>' +
@@ -5580,6 +5585,7 @@ function wireMenus(){
     if(act==="export-diagram-svg") flowExportSvg();
     if(act==="export-cable-list") exportCableListCSV();
     if(act==="export-cable-totals") exportCableTotalsCSV();
+    if(act==="export-clock-pic") openExportClockDialog();
     if(act==="export-clock-png") exportClockImage("png");
     if(act==="export-clock-jpg") exportClockImage("jpg");
     if(act==="export-clock-csv") exportClockCSV();
@@ -6577,6 +6583,273 @@ function openGearEntryDialog(entryId, libOpts, newKind){
 }
 
 /* ---------- export: canvas image ---------- */
+/* ---------- print looks: dark / light / black & white, and PDF pages ---------- */
+// Every picture export (bays, racks, the master sheet, the Diagram, the Clock map) can be drawn in one of three looks.
+// Dark is the studio look; Light is white paper with dark ink; Black & white is Light in greys, with line patterns for cable
+// types, numbered device groups and hollow clock cables, so nothing depends on colour. The on-screen Diagram follows the
+// app's own light / dark mode.
+var LOOK_DARK = {name:"dark", light:false, bw:false, bg:"#24272A", box:"#2E3134", line:"#454A4D", ink:"#ECEFED", faint:"#9BA2A0",
+  accent:"#4FC79A", amber:"#E5A63C", warn:"#E2694A", info:"#E8A04C", pin:"#6B7173", glyph:"#8A9193", sep:"#3C4144", strip:"#5E6567",
+  untyped:"#8A918F", halo:"#FFFFFF", ring:"#4FC79A", selFill:"rgba(79,199,154,.16)", pickFill:"rgba(79,199,154,.10)", anchorFill:"rgba(229,166,60,.18)",
+  cell:"#2E3134", border:"#454A4D", tagInk:"#0D1512", connector:"#5b6163",
+  frame:{card:"#5B6164", cardFill:"rgba(255,255,255,0.03)", rack:"#7A8184", well:"#1B1E20"}};
+var LOOK_LIGHT = {name:"light", light:true, bw:false, bg:"#FFFFFF", box:"#F3F5F4", line:"#8E9497", ink:"#111416", faint:"#4A5154",
+  accent:"#17704F", amber:"#8A5300", warn:"#B4380F", info:"#8A5300", pin:"#6B7173", glyph:"#4A5154", sep:"#CDD1D2", strip:"#8E9497",
+  untyped:"#5E6567", halo:"#111416", ring:"#17704F", selFill:"rgba(23,112,79,.12)", pickFill:"rgba(23,112,79,.08)", anchorFill:"rgba(196,128,20,.16)",
+  cell:"#FFFFFF", border:"#8E9497", tagInk:"#FFFFFF", connector:"#8E9497",
+  frame:{card:"#B5BABC", cardFill:"rgba(0,0,0,0)", rack:"#5E6567", well:"#EEF0F0"}};
+var LOOK_BW = (function(){
+  var p = {}; Object.keys(LOOK_LIGHT).forEach(function(k){ p[k] = LOOK_LIGHT[k]; });
+  p.name = "bw"; p.bw = true; p.accent = "#111416"; p.amber = "#3A3F42"; p.warn = "#111416"; p.info = "#3A3F42"; p.ring = "#111416";
+  p.untyped = "#9AA0A3"; p.glyph = "#3A3F42"; p.selFill = "rgba(0,0,0,.08)"; p.pickFill = "rgba(0,0,0,.05)"; p.anchorFill = "rgba(0,0,0,.12)";
+  // pure greys throughout (the light look's greys lean very slightly cool)
+  function g(v){ return typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? toGray(v) : v; }
+  Object.keys(p).forEach(function(k){ p[k] = g(p[k]); });
+  p.frame = {card:g(p.frame.card), cardFill:p.frame.cardFill, rack:g(p.frame.rack), well:g(p.frame.well)};
+  return p;
+})();
+// line patterns for cable types in black & white, in the order of the cable-type list
+var BW_DASHES = ["", "8 3", "2 2.5", "10 3 2 3", "4 4", "12 3 2 3 2 3", "1.2 4", "16 4", "6 2 2 2"], BW_UNTYPED_DASH = "";
+function hexRgb(hex){
+  var m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if(!m) return null;
+  var h = m[1].length === 3 ? m[1].replace(/(.)/g, "$1$1") : m[1];
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+function rgbHex(c){ return "#" + c.map(function(v){ return ("0" + Math.max(0, Math.min(255, Math.round(v))).toString(16)).slice(-2); }).join("").toUpperCase(); }
+function relLum(c){
+  var a = c.map(function(v){ v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+  return 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2];
+}
+// darkens a colour (keeping its hue) until it stands out on white paper by at least minContrast
+function inkSafe(hex, minContrast){
+  var c = hexRgb(hex);
+  if(!c) return hex;
+  for(var i = 0; i < 40 && 1.05 / (relLum(c) + 0.05) < minContrast; i++) c = c.map(function(v){ return v * 0.92; });
+  return rgbHex(c);
+}
+function toGray(hex){
+  var c = hexRgb(hex);
+  if(!c) return hex;
+  var y = relLum(c), v = y <= 0.0031308 ? y * 12.92 : 1.055 * Math.pow(y, 1 / 2.4) - 0.055;
+  return rgbHex([v * 255, v * 255, v * 255]);
+}
+function lookPalette(name){
+  var base = name === "light" ? LOOK_LIGHT : name === "bw" ? LOOK_BW : LOOK_DARK, p = {};
+  Object.keys(base).forEach(function(k){ p[k] = base[k]; });
+  if(!p.light) p.untyped = UNTYPED_COLOR;
+  p.tone = function(hex){
+    if(!hex || !p.light) return hex;
+    var c = inkSafe(hex, p.bw ? 4.5 : 3);
+    return p.bw ? toGray(c) : c;
+  };
+  p.cable = function(l){ var t = cableTypeById(l && l.ct); return t ? p.tone(t.color) : p.untyped; };
+  p.dash = function(ctId){
+    if(!p.bw) return "";
+    if(!ctId) return BW_UNTYPED_DASH;
+    var i = (state.cableTypes || []).map(function(t){ return t.id; }).indexOf(ctId);
+    return BW_DASHES[(i < 0 ? 0 : i) % BW_DASHES.length];
+  };
+  return p;
+}
+function appIsDark(){
+  var t = document.documentElement.getAttribute("data-theme");
+  if(t === "dark" || t === "light") return t === "dark";
+  try{ return window.matchMedia("(prefers-color-scheme: dark)").matches; }catch(e){ return true; }
+}
+function screenLook(){ return appIsDark() ? "dark" : "light"; }
+// the export settings every picture dialog shares (look, paper, PDF sizing, large text in the Diagram)
+var PRINTLOOK_KEY = NS + ".printlook.v1";
+var PDF_PAPERS = {letter:{w:612, h:792, name:"Letter"}, a4:{w:595.28, h:841.89, name:"A4"}, tabloid:{w:792, h:1224, name:"Tabloid"}, a3:{w:841.89, h:1190.55, name:"A3"}};
+function printPrefs(){
+  var p = {look:null, paper:"letter", size:"fit", large:false};
+  try{
+    var r = JSON.parse(lsGet(PRINTLOOK_KEY) || "{}");
+    if(r.look === "dark" || r.look === "light" || r.look === "bw") p.look = r.look;
+    if(PDF_PAPERS[r.paper]) p.paper = r.paper;
+    if(r.size === "actual") p.size = "actual";
+    if(r.large === true) p.large = true;
+  }catch(e){ /* defaults */ }
+  if(!p.look) p.look = screenLook();
+  return p;
+}
+function savePrintPrefs(p){ lsSet(PRINTLOOK_KEY, JSON.stringify({look:p.look, paper:p.paper, size:p.size, large:!!p.large})); }
+// the Look (and, for PDFs, Paper) controls in an export dialog
+function printLookHtml(p, withPaper){
+  function seg(name, list, cur){
+    return '<div class="segmented" role="group">' + list.map(function(o){
+      return '<button type="button" class="seg-btn' + (cur === o[0] ? ' is-active' : '') + '" data-look-seg="' + name + '" data-val="' + o[0] + '" aria-pressed="' + (cur === o[0]) + '">' + o[1] + '</button>';
+    }).join("") + '</div>';
+  }
+  var h = '<div class="field"><label>Look</label>' + seg("look", [["dark", "Dark"], ["light", "Light"], ["bw", "Black &amp; white"]], p.look) +
+    '<p class="fx-sub look-hint">' + (p.look === "dark" ? 'The studio look — best on screen.' : p.look === "light" ? 'White paper, dark ink; colours darkened so they print clearly.' :
+      'For black &amp; white printers: greys, a line pattern for each cable type, numbered device groups.') + '</p></div>';
+  if(withPaper) h += '<div class="field"><label>Paper</label>' + seg("paper", Object.keys(PDF_PAPERS).map(function(k){ return [k, PDF_PAPERS[k].name]; }), p.paper) + '</div>';
+  return h;
+}
+// handles a click on those controls; returns true when it changed something
+function printLookClick(e, p){
+  var b = e.target.closest && e.target.closest("[data-look-seg]");
+  if(!b) return false;
+  p[b.getAttribute("data-look-seg")] = b.getAttribute("data-val");
+  savePrintPrefs(p);
+  return true;
+}
+// --- PDF: each page holds one picture (deflate-compressed, or JPEG where the browser can't compress) and a footer line
+var PDF_M = 28, PDF_FOOT = 14, PDF_DPI = 200, PDF_OVERLAP = 18;
+function pdfLatin1(s){ var u = new Uint8Array(s.length); for(var i = 0; i < s.length; i++) u[i] = s.charCodeAt(i) & 255; return u; }
+function pdfStr(s){
+  var map = {8226:149, 8212:151, 8211:150, 8217:146, 8216:145, 8220:147, 8221:148, 8230:133, 8594:"->", 8592:"<-"}, out = "";
+  s = String(s == null ? "" : s);
+  for(var i = 0; i < s.length; i++){
+    var c = s.charCodeAt(i), m = map[c];
+    if(typeof m === "string"){ out += m; continue; }
+    if(m) c = m;
+    else if(c > 255 || (c >= 127 && c < 160)){ out += "?"; continue; }
+    var ch = String.fromCharCode(c);
+    if(ch === "(" || ch === ")" || ch === "\\") out += "\\" + ch;
+    else if(c < 32) out += " ";
+    else if(c > 126) out += "\\" + ("00" + c.toString(8)).slice(-3);
+    else out += ch;
+  }
+  return "(" + out + ")";
+}
+// canvas -> image data for a PDF page; gray for black & white
+function pdfEncodeCanvas(cv, gray){
+  var w = cv.width, h = cv.height, data = cv.getContext("2d").getImageData(0, 0, w, h).data, n = gray ? 1 : 3, raw = new Uint8Array(w * h * n), j = 0, i;
+  for(i = 0; i < data.length; i += 4){
+    if(gray) raw[j++] = Math.round(data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114);
+    else { raw[j++] = data[i]; raw[j++] = data[i + 1]; raw[j++] = data[i + 2]; }
+  }
+  if(typeof CompressionStream === "function"){
+    var stream = new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate"));
+    return new Response(stream).arrayBuffer().then(function(buf){ return {bytes:new Uint8Array(buf), filter:"FlateDecode", cs:gray ? "DeviceGray" : "DeviceRGB", w:w, h:h}; });
+  }
+  return new Promise(function(resolve, reject){
+    cv.toBlob(function(b){
+      if(!b){ reject(new Error("Couldn't make the PDF.")); return; }
+      b.arrayBuffer().then(function(buf){ resolve({bytes:new Uint8Array(buf), filter:"DCTDecode", cs:"DeviceRGB", w:w, h:h}); });
+    }, "image/jpeg", 0.92);
+  });
+}
+// pages: [{pw, ph, x, y, w, h (points), img (from pdfEncodeCanvas), footer}]
+function pdfBuild(pages){
+  var chunks = [], pos = 0, offs = [], nObj = 3 + pages.length * 3;
+  function add(u8){ chunks.push(u8); pos += u8.length; }
+  function s(str){ add(pdfLatin1(str)); }
+  function f(v){ return String(Math.round(v * 100) / 100); }
+  function begin(id){ offs[id] = pos; s(id + " 0 obj\n"); }
+  s("%PDF-1.4\n%\u00E2\u00E3\u00CF\u00D3\n");
+  begin(1); s("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+  begin(2); s("<< /Type /Pages /Kids [" + pages.map(function(p, i){ return (4 + i * 3) + " 0 R"; }).join(" ") + "] /Count " + pages.length + " >>\nendobj\n");
+  begin(3); s("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n");
+  pages.forEach(function(p, i){
+    var pid = 4 + i * 3, cid = pid + 1, iid = pid + 2;
+    begin(pid); s("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + f(p.pw) + " " + f(p.ph) + "] /Resources << /Font << /F1 3 0 R >> /XObject << /Im" + i + " " + iid + " 0 R >> >> /Contents " + cid + " 0 R >>\nendobj\n");
+    var content = "q " + f(p.w) + " 0 0 " + f(p.h) + " " + f(p.x) + " " + f(p.y) + " cm /Im" + i + " Do Q\n" +
+      (p.footer ? "BT /F1 7.5 Tf 0.3 g " + f(PDF_M) + " " + f(PDF_M) + " Td " + pdfStr(p.footer) + " Tj ET\n" : "");
+    begin(cid); s("<< /Length " + content.length + " >>\nstream\n" + content + "endstream\nendobj\n");
+    begin(iid); s("<< /Type /XObject /Subtype /Image /Width " + p.img.w + " /Height " + p.img.h + " /ColorSpace /" + p.img.cs + " /BitsPerComponent 8 /Filter /" + p.img.filter + " /Length " + p.img.bytes.length + " >>\nstream\n");
+    add(p.img.bytes); s("\nendstream\nendobj\n");
+  });
+  var xref = pos, x = "xref\n0 " + (nObj + 1) + "\n0000000000 65535 f \n";
+  for(var k = 1; k <= nObj; k++) x += ("000000000" + offs[k]).slice(-10) + " 00000 n \n";
+  s(x + "trailer\n<< /Size " + (nObj + 1) + " /Root 1 0 R >>\nstartxref\n" + xref + "\n%%EOF\n");
+  return new Blob(chunks, {type:"application/pdf"});
+}
+function pdfArea(paper, landscape){
+  var pw = landscape ? paper.h : paper.w, ph = landscape ? paper.w : paper.h;
+  return {pw:pw, ph:ph, cw:pw - 2 * PDF_M, ch:ph - 2 * PDF_M - PDF_FOOT, land:landscape};
+}
+function pdfStamp(){ return "Patch·Configurator — " + (state.name || "Patch sheet") + " — " + new Date().toLocaleDateString(undefined, {year:"numeric", month:"short", day:"numeric"}); }
+// turns page jobs into a PDF; a job has either src (a canvas to crop) or render() (a promise of a canvas)
+function pdfFromJobs(jobs, gray){
+  var pages = [], stamp = pdfStamp();
+  return jobs.reduce(function(chain, j){
+    return chain.then(function(){
+      var get = j.render ? j.render() : Promise.resolve(null);
+      return get.then(function(rendered){
+        var cv = document.createElement("canvas"), src = rendered || j.src;
+        cv.width = rendered ? rendered.width : j.sw; cv.height = rendered ? rendered.height : j.sh;
+        var cx = cv.getContext("2d");
+        cx.fillStyle = "#FFFFFF"; cx.fillRect(0, 0, cv.width, cv.height);
+        if(rendered) cx.drawImage(rendered, 0, 0);
+        else cx.drawImage(src, j.sx, j.sy, j.sw, j.sh, 0, 0, j.sw, j.sh);
+        return pdfEncodeCanvas(cv, gray).then(function(img){
+          var a = j.area, w = j.sw * j.s, h = j.sh * j.s;
+          var x = PDF_M + (j.center ? (a.cw - w) / 2 : 0), y = a.ph - PDF_M - h - (j.center ? (a.ch - h) / 2 : 0);
+          pages.push({pw:a.pw, ph:a.ph, x:x, y:y, w:w, h:h, img:img, footer:(j.footer ? j.footer + "   ·   " : "") + stamp});
+        });
+      });
+    });
+  }, Promise.resolve()).then(function(){ return pdfBuild(pages); });
+}
+// how a picture W × H (pixels or diagram units) is laid out on paper: "fit" = one page, "actual" = 100% split into
+// overlapping tiles, "width" = fills the page width and runs on down
+function pdfTilePlan(W, H, paper, size, fitCap){
+  var L = pdfArea(paper, true), P = pdfArea(paper, false), a, s, cols = 1, rows = 1, ov = 0;
+  if(size === "actual"){
+    s = 0.75; ov = PDF_OVERLAP;
+    var cnt = function(ar){ return [Math.max(1, Math.ceil((W * s - ov) / (ar.cw - ov))), Math.max(1, Math.ceil((H * s - ov) / (ar.ch - ov)))]; };
+    var cl = cnt(L), cp = cnt(P);
+    if(cp[0] * cp[1] < cl[0] * cl[1]){ a = P; cols = cp[0]; rows = cp[1]; } else { a = L; cols = cl[0]; rows = cl[1]; }
+    if(cols * rows === 1) ov = 0;
+  } else if(size === "width"){
+    a = P; s = Math.min(0.75, P.cw / W); rows = Math.max(1, Math.ceil(H * s / P.ch - 0.001));
+  } else {
+    var sL = Math.min(L.cw / W, L.ch / H), sP = Math.min(P.cw / W, P.ch / H);
+    a = sP > sL ? P : L; s = Math.min(fitCap || 0.75, Math.max(sL, sP));
+  }
+  var stepX = (a.cw - ov) / s, stepY = (a.ch - ov) / s, tiles = [];
+  for(var r = 0; r < rows; r++) for(var c = 0; c < cols; c++){
+    var tx = c * stepX, ty = r * stepY, tw = Math.min(a.cw / s, W - tx), th = Math.min(a.ch / s, H - ty);
+    if(tw > 0.5 && th > 0.5) tiles.push({tx:tx, ty:ty, tw:tw, th:th, r:r, c:c});
+  }
+  return {a:a, s:s, cols:cols, rows:rows, tiles:tiles};
+}
+function pdfTileFooter(title, plan, i){
+  var n = plan.tiles.length, t = plan.tiles[i];
+  if(n < 2) return title;
+  return title + " — page " + (i + 1) + " of " + n + (plan.cols > 1 && plan.rows > 1 ? " (row " + (t.r + 1) + ", column " + (t.c + 1) + ")" : plan.cols > 1 ? " (column " + (t.c + 1) + ")" : "");
+}
+function pdfCanvasJobs(canvas, title, paper, size){
+  var plan = pdfTilePlan(canvas.width, canvas.height, paper, size);
+  return plan.tiles.map(function(t, i){
+    return {area:plan.a, s:plan.s, src:canvas, sx:Math.round(t.tx), sy:Math.round(t.ty), sw:Math.max(1, Math.round(t.tw)), sh:Math.max(1, Math.round(t.th)),
+      center:plan.tiles.length === 1, footer:pdfTileFooter(title, plan, i)};
+  });
+}
+// one tile of an exported Diagram, drawn straight from the vector picture at print resolution
+function flowSvgTile(out, t, pxPerUnit){
+  var pw = Math.max(1, Math.round(t.tw * pxPerUnit)), ph = Math.max(1, Math.round(t.th * pxPerUnit));
+  var svg = out.svg.replace(/^<svg[^>]*>/, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="' + (out.x + t.tx) + ' ' + (out.y + t.ty) + ' ' + t.tw + ' ' + t.th + '" width="' + pw + '" height="' + ph + '">');
+  return new Promise(function(resolve, reject){
+    var url = URL.createObjectURL(new Blob([svg], {type:"image/svg+xml;charset=utf-8"})), img = new Image();
+    img.onload = function(){
+      var cv = document.createElement("canvas"); cv.width = pw; cv.height = ph;
+      var cx = cv.getContext("2d"); cx.fillStyle = out.bg || "#FFFFFF"; cx.fillRect(0, 0, pw, ph);
+      cx.drawImage(img, 0, 0, pw, ph); URL.revokeObjectURL(url); resolve(cv);
+    };
+    img.onerror = function(){ URL.revokeObjectURL(url); reject(new Error("Couldn't draw the diagram for the PDF.")); };
+    img.src = url;
+  });
+}
+function flowPdfJobs(out, title, paper, size){
+  var plan = pdfTilePlan(out.w, out.h, paper, size, 1), px = plan.s * PDF_DPI / 72;
+  return plan.tiles.map(function(t, i){
+    return {area:plan.a, s:plan.s, sw:t.tw, sh:t.th, center:plan.tiles.length === 1, footer:pdfTileFooter(title, plan, i), render:function(){ return flowSvgTile(out, t, px); }};
+  });
+}
+// Large text: boxes and their lettering 20% bigger, the spacing between boxes the same
+function flowWithScale(k, fn){
+  if(k === 1) return fn();
+  var saved = FLOW, f = {};
+  Object.keys(saved).forEach(function(key){ f[key] = saved[key]; });
+  ["ROW_H", "HEAD_H", "PANEL_H", "W_GEAR", "W_BAY", "W_CHASSIS", "W_SPLIT"].forEach(function(key){ f[key] = Math.round(saved[key] * k); });
+  f.FS = k;
+  FLOW = f;
+  try{ return fn(); } finally { FLOW = saved; }
+}
 function wrapText(ctx, text, maxWidth, maxLines){
   var words = String(text).split(/\s+/).filter(Boolean);
   if(words.length===0) return [];
@@ -6692,7 +6965,7 @@ function drawBayContent(ctx, bay, layout, m, leftPad, topY, colors){
       ctx.fillStyle = colors.cellColor;
       roundRect(ctx,x,yTop,m.CELL,m.CELL,10); ctx.fill();
       ctx.lineWidth = group ? 4 : 1.5;
-      ctx.strokeStyle = group ? group.color : colors.borderColor;
+      ctx.strokeStyle = group ? colors.tone(group.color) : colors.borderColor;
       roundRect(ctx,x+ctx.lineWidth/2,yTop+ctx.lineWidth/2,m.CELL-ctx.lineWidth,m.CELL-ctx.lineWidth,9); ctx.stroke();
 
       ctx.fillStyle = colors.faintColor;
@@ -6712,6 +6985,7 @@ function drawBayContent(ctx, bay, layout, m, leftPad, topY, colors){
         ctx.fillStyle = colors.accentColor;
         ctx.beginPath(); ctx.arc(x+m.CELL-10, yTop+m.CELL-10, 3.5, 0, Math.PI*2); ctx.fill();
       }
+      drawGroupBadge(ctx, group, x+m.CELL-6, yTop+6, colors);
     });
   }
 
@@ -6745,30 +7019,50 @@ function drawBayContent(ctx, bay, layout, m, leftPad, topY, colors){
     });
   }
 }
-// Image exports are always dark. FRAME_* colours are the outlines that keep neighbouring bays and racks apart.
-var FRAME_COLORS = {card:"#5B6164", cardFill:"rgba(255,255,255,0.03)", rack:"#7A8184", well:"#1B1E20"};
+// Image exports use the look picked in the export dialog (dark, light or black & white). frameColors() are the outlines that keep neighbouring bays and racks apart.
+function frameColors(){ return lookPalette(printPrefs().look).frame; }
+// the colours a picture export draws with, for the look picked in the export dialog
+function canvasColors(){
+  var p = lookPalette(printPrefs().look);
+  return {panelColor:p.bg, cellColor:p.cell, borderColor:p.border, inkColor:p.ink, faintColor:p.faint, accentColor:p.accent,
+    warnColor:p.warn, infoColor:p.info, tagInk:p.tagInk, connector:p.connector, light:p.light, bw:p.bw, tone:p.tone};
+}
+// black & white: device groups are numbered (in legend order), and each grouped port or piece carries its number
+var canvasGroupNo = {};
+function setCanvasGroups(used){ canvasGroupNo = {}; (used || []).forEach(function(g, i){ canvasGroupNo[g.id] = i + 1; }); }
+function drawGroupBadge(ctx, group, x, y, colors, alignLeft){
+  if(!colors.bw || !group || !canvasGroupNo[group.id]) return;
+  var t = String(canvasGroupNo[group.id]);
+  ctx.save();
+  ctx.font = "700 11px 'IBM Plex Mono', 'SFMono-Regular', Consolas, monospace";
+  var w = Math.max(18, ctx.measureText(t).width + 10), left = alignLeft ? x : x - w;
+  ctx.fillStyle = "#111416"; roundRect(ctx, left, y, w, 18, 9); ctx.fill();
+  ctx.fillStyle = "#FFFFFF"; ctx.textAlign = "center"; ctx.textBaseline = "alphabetic"; ctx.fillText(t, left + w / 2, y + 13);
+  ctx.restore();
+}
 // A card behind one bay on a multi-bay sheet: a soft lift and a clear outline.
 function drawBayCard(ctx, x, y, w, h){
-  ctx.fillStyle = FRAME_COLORS.cardFill;
+  ctx.fillStyle = frameColors().cardFill;
   roundRect(ctx, x, y, w, h, 14); ctx.fill();
-  ctx.strokeStyle = FRAME_COLORS.card; ctx.lineWidth = 2;
+  ctx.strokeStyle = frameColors().card; ctx.lineWidth = 2;
   roundRect(ctx, x+1, y+1, w-2, h-2, 13); ctx.stroke();
 }
 // The rack (or 500 series chassis) itself: a darker well inside a heavy frame, so gear stands out and empty space reads as empty rack.
 function drawGearFrame(ctx, x, y, w, h){
-  ctx.fillStyle = FRAME_COLORS.well;
+  ctx.fillStyle = frameColors().well;
   roundRect(ctx, x, y, w, h, 3); ctx.fill();
-  ctx.strokeStyle = FRAME_COLORS.rack; ctx.lineWidth = 3;
+  ctx.strokeStyle = frameColors().rack; ctx.lineWidth = 3;
   roundRect(ctx, x-2, y-2, w+4, h+4, 5); ctx.stroke();
 }
 function drawPanelChrome(ctx, canvasW, canvasH, panelColor){
+  if(canvasColors().light){ ctx.fillStyle = "#FFFFFF"; ctx.fillRect(0, 0, canvasW, canvasH); return; }   // paper: plain white
   ctx.fillStyle = panelColor;
   roundRect(ctx,0,0,canvasW,canvasH,18); ctx.fill();
 
   ctx.strokeStyle = "rgba(255,255,255,0.035)"; ctx.lineWidth=1;
   for(var y=0;y<canvasH;y+=3){ ctx.beginPath(); ctx.moveTo(0,y+0.5); ctx.lineTo(canvasW,y+0.5); ctx.stroke(); }
 
-  ctx.strokeStyle = FRAME_COLORS.card; ctx.lineWidth = 2;
+  ctx.strokeStyle = frameColors().card; ctx.lineWidth = 2;
   roundRect(ctx,1,1,canvasW-2,canvasH-2,17); ctx.stroke();
 
   [[16,16],[canvasW-16,16],[16,canvasH-16],[canvasW-16,canvasH-16]].forEach(function(pt){
@@ -6780,11 +7074,12 @@ function drawPanelChrome(ctx, canvasW, canvasH, panelColor){
 function drawLegend(ctx, groups, canvasW, MARGIN, startY, LEGEND_ROW_H, inkColor){
   var lx = MARGIN, ly = startY;
   ctx.font = "600 14px 'IBM Plex Sans', -apple-system, 'Segoe UI', sans-serif";
+  var cc = canvasColors();
   groups.forEach(function(g){
     var w = ctx.measureText(g.name).width + 34;
     if(lx + w > canvasW - MARGIN){ lx = MARGIN; ly += LEGEND_ROW_H; }
-    ctx.fillStyle = g.color;
-    roundRect(ctx, lx, ly-14, 16, 16, 4); ctx.fill();
+    if(cc.bw && canvasGroupNo[g.id]){ drawGroupBadge(ctx, g, lx - 2, ly - 15, cc, true); ctx.font = "600 14px 'IBM Plex Sans', -apple-system, 'Segoe UI', sans-serif"; lx += 4; }
+    else { ctx.fillStyle = cc.tone(g.color); roundRect(ctx, lx, ly-14, 16, 16, 4); ctx.fill(); }
     ctx.fillStyle = inkColor;
     ctx.fillText(g.name, lx+22, ly-1);
     lx += w;
@@ -6816,6 +7111,7 @@ function drawBayCanvas(bay){
   var canvasW = leftPad + layout.gridW + MARGIN;
 
   var used = groupsUsedInBay(bay);
+  setCanvasGroups(used);
   var probe = document.createElement("canvas");
   var legendH = measureLegendHeight(probe.getContext("2d"), used, canvasW, MARGIN, LEGEND_TOP, LEGEND_ROW_H);
   var canvasH = TITLE_H + layout.gridH + legendH + MARGIN;
@@ -6824,8 +7120,7 @@ function drawBayCanvas(bay){
   canvas.width = canvasW; canvas.height = canvasH;
   var ctx = canvas.getContext("2d");
 
-  var colors = {panelColor:"#24272A", cellColor:"#2E3134", borderColor:"#454A4D",
-      inkColor:"#ECEFED", faintColor:"#9BA2A0", accentColor:"#4FC79A"};
+  var colors = canvasColors();
 
   drawPanelChrome(ctx, canvasW, canvasH, colors.panelColor);
 
@@ -6898,16 +7193,17 @@ function drawGearPiece(ctx, item, x, w, topPx, RU, colors, isOver){
   }
   if(isOver){
     ctx.lineWidth = 2;
-    ctx.strokeStyle = "#E2694A";
+    ctx.strokeStyle = colors.warnColor;
     ctx.setLineDash([5,3]);
     roundRect(ctx, x+1, y+1, w-2, h-2, 3); ctx.stroke();
     ctx.setLineDash([]);
   } else {
     ctx.lineWidth = group ? 4 : 1.5;
-    ctx.strokeStyle = group ? group.color : colors.borderColor;
+    ctx.strokeStyle = group ? colors.tone(group.color) : colors.borderColor;
     roundRect(ctx, x+ctx.lineWidth/2, y+ctx.lineWidth/2, w-ctx.lineWidth, h-ctx.lineWidth, 3); ctx.stroke();
   }
 
+  drawGroupBadge(ctx, isOver ? null : group, x+w-6, y+h-24, colors);
   if(photo){
     // photo is the face; the name and height sit on small dark labels so they stay readable on any picture
     ctx.font = "500 11px 'IBM Plex Mono', 'SFMono-Regular', Consolas, monospace";
@@ -6963,13 +7259,13 @@ function drawRackContent(ctx, rack, RU, leftPad, topY, colors, contentW){
   if(totalRows > rack.heightU){
     var boundaryY = topY + rack.heightU*RU;
     ctx.save();
-    ctx.strokeStyle = "#E2694A";
+    ctx.strokeStyle = colors.warnColor;
     ctx.setLineDash([6,4]);
     ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(leftPad, boundaryY); ctx.lineTo(leftPad+contentW, boundaryY); ctx.stroke();
     ctx.setLineDash([]);
     ctx.font = "700 10px 'IBM Plex Mono', 'SFMono-Regular', Consolas, monospace";
-    ctx.fillStyle = "#E2694A";
+    ctx.fillStyle = colors.warnColor;
     ctx.textAlign = "right";
     ctx.fillText("RACK ENDS HERE", leftPad+contentW, boundaryY-6);
     ctx.textAlign = "left";
@@ -6994,6 +7290,7 @@ function drawRackCanvas(rack){
   var gridH = Math.max(rack.heightU, layoutRackGear(rack).usedU)*RU;
 
   var used = groupsUsedInBay(rack);
+  setCanvasGroups(used);
   var probe = document.createElement("canvas");
   var legendH = measureLegendHeight(probe.getContext("2d"), used, canvasW, MARGIN, LEGEND_TOP, LEGEND_ROW_H);
   var canvasH = TITLE_H + gridH + legendH + MARGIN;
@@ -7001,8 +7298,7 @@ function drawRackCanvas(rack){
   var canvas = document.createElement("canvas");
   canvas.width = canvasW; canvas.height = canvasH;
   var ctx = canvas.getContext("2d");
-  var colors = {panelColor:"#24272A", cellColor:"#2E3134", borderColor:"#454A4D",
-      inkColor:"#ECEFED", faintColor:"#9BA2A0", accentColor:"#4FC79A"};
+  var colors = canvasColors();
   drawPanelChrome(ctx, canvasW, canvasH, colors.panelColor);
   ctx.fillStyle = colors.accentColor;
   ctx.font = "800 34px 'Big Shoulders Display', 'Arial Narrow', sans-serif";
@@ -7042,13 +7338,14 @@ function drawModulePiece(ctx, item, x, y, w, h, colors, isOver){
     ctx.restore();
   }
   if(isOver){
-    ctx.lineWidth = 2; ctx.strokeStyle = "#E2694A"; ctx.setLineDash([5,3]);
+    ctx.lineWidth = 2; ctx.strokeStyle = colors.warnColor; ctx.setLineDash([5,3]);
     roundRect(ctx, x+1, y+1, w-2, h-2, 3); ctx.stroke(); ctx.setLineDash([]);
   } else {
     ctx.lineWidth = group ? 4 : 1.5;
-    ctx.strokeStyle = group ? group.color : colors.borderColor;
+    ctx.strokeStyle = group ? colors.tone(group.color) : colors.borderColor;
     roundRect(ctx, x+ctx.lineWidth/2, y+ctx.lineWidth/2, w-ctx.lineWidth, h-ctx.lineWidth, 3); ctx.stroke();
   }
+  drawGroupBadge(ctx, isOver ? null : group, x+4, y+6, colors, true);
   var tag = (isOver ? "⚠ " : "") + (g.heightU > 1 ? "×" + g.heightU : "");
   ctx.font = "600 13px 'IBM Plex Sans', -apple-system, 'Segoe UI', sans-serif";
   var lines = wrapText(ctx, g.name || "Unnamed", w - 14, 6);
@@ -7085,7 +7382,7 @@ function drawChassisContent(ctx, bay, leftPad, topY, colors){
   ctx.font = "500 10px 'IBM Plex Mono', 'SFMono-Regular', Consolas, monospace";
   ctx.fillStyle = colors.faintColor; ctx.textAlign = "center";
   for(var n = 1; n <= cols; n++){
-    ctx.fillStyle = n > bay.slots ? "#E2694A" : colors.faintColor;
+    ctx.fillStyle = n > bay.slots ? colors.warnColor : colors.faintColor;
     ctx.fillText(String(n), leftPad + (n - 0.5) * S, topY + 12);
   }
   ctx.textAlign = "left";
@@ -7098,9 +7395,9 @@ function drawChassisContent(ctx, bay, leftPad, topY, colors){
   ctx.beginPath(); ctx.moveTo(leftPad, elevY + H - 0.5); ctx.lineTo(leftPad + bay.slots * S, elevY + H - 0.5); ctx.stroke();
   if(cols > bay.slots){
     var bx = leftPad + bay.slots * S;
-    ctx.save(); ctx.strokeStyle = "#E2694A"; ctx.setLineDash([6,4]); ctx.lineWidth = 2;
+    ctx.save(); ctx.strokeStyle = colors.warnColor; ctx.setLineDash([6,4]); ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(bx, elevY); ctx.lineTo(bx, elevY + H); ctx.stroke(); ctx.setLineDash([]);
-    ctx.font = "700 10px 'IBM Plex Mono', 'SFMono-Regular', Consolas, monospace"; ctx.fillStyle = "#E2694A";
+    ctx.font = "700 10px 'IBM Plex Mono', 'SFMono-Regular', Consolas, monospace"; ctx.fillStyle = colors.warnColor;
     ctx.fillText("CHASSIS ENDS HERE", bx + 6, elevY + 14);
     ctx.restore();
   }
@@ -7137,14 +7434,14 @@ function drawChassisCanvas(bay){
   var canvasW = Math.max(640, MARGIN * 2 + cols * CH_CANVAS.SLOT);
   var gridH = chassisGridH();
   var used = groupsUsedInBay(bay);
+  setCanvasGroups(used);
   var probe = document.createElement("canvas");
   var legendH = measureLegendHeight(probe.getContext("2d"), used, canvasW, MARGIN, LEGEND_TOP, LEGEND_ROW_H);
   var canvasH = TITLE_H + gridH + legendH + MARGIN;
   var canvas = document.createElement("canvas");
   canvas.width = canvasW; canvas.height = canvasH;
   var ctx = canvas.getContext("2d");
-  var colors = {panelColor:"#24272A", cellColor:"#2E3134", borderColor:"#454A4D",
-      inkColor:"#ECEFED", faintColor:"#9BA2A0", accentColor:"#4FC79A"};
+  var colors = canvasColors();
   drawPanelChrome(ctx, canvasW, canvasH, colors.panelColor);
   ctx.fillStyle = colors.accentColor;
   ctx.font = "800 34px 'Big Shoulders Display', 'Arial Narrow', sans-serif";
@@ -7260,13 +7557,13 @@ function planMasterSheet(bays, opts){
 function drawMasterSheetCanvas(bays, opts){
   opts = opts || {};
   var m = CANVAS_METRICS, M = MASTER_M, plan = planMasterSheet(bays, opts);
+  setCanvasGroups(plan.used);
   var canvasW = plan.canvasW, canvasH = plan.canvasH;
   var canvas = document.createElement("canvas");
   canvas.width = plan.outW; canvas.height = plan.outH;
   var ctx = canvas.getContext("2d");
   if(plan.scale < 1) ctx.scale(plan.outW / canvasW, plan.outH / canvasH);
-  var colors = {panelColor:"#24272A", cellColor:"#2E3134", borderColor:"#454A4D",
-      inkColor:"#ECEFED", faintColor:"#9BA2A0", accentColor:"#4FC79A"};
+  var colors = canvasColors();
 
   drawPanelChrome(ctx, canvasW, canvasH, colors.panelColor);
 
@@ -7416,6 +7713,20 @@ function exportBaysZip(bays, format, zipName){
     showToast(err && err.message ? err.message : "Couldn't make the zip file.", "error");
   });
 }
+// every chosen bay in one PDF, each starting on a new page
+function exportBaysPdf(bays, baseName){
+  var pp = printPrefs(), paper = PDF_PAPERS[pp.paper] || PDF_PAPERS.letter;
+  if(bays.length > 1) showToast("Drawing " + bays.length + " bays…", "info");
+  return fontsReady().then(function(){ return preloadCanvasPhotos(bays); }).then(function(){
+    var jobs = [];
+    bays.forEach(function(bay){ jobs = jobs.concat(pdfCanvasJobs(canvasForBay(bay), bay.name, paper, pp.size)); });
+    canvasPhotos = null;
+    return pdfFromJobs(jobs, pp.look === "bw");
+  }).then(function(blob){ return saveFile(baseName + ".pdf", blob); }).catch(function(err){
+    canvasPhotos = null;
+    showToast(err && err.message ? err.message : "Couldn't make the PDF.", "error");
+  });
+}
 /* ---------- the Pictures dialog ---------- */
 var EXPORT_NOUN = {xlr:"XLR bays", trs:"TRS bays", rack:"racks", chassis:"500 series chassis", snake:"snakes"};
 var EXPORT_TYPE_TAG = {xlr:"XLR", trs:"TRS", rack:"Rack", chassis:"500", snake:"Snake"};
@@ -7425,7 +7736,7 @@ function loadExportPrefs(){
   try{
     var raw = JSON.parse(lsGet(EXPORTPREFS_KEY) || "{}");
     if(raw.layout === "column") p.layout = "column";
-    if(raw.format === "jpg") p.format = "jpg";
+    if(raw.format === "jpg" || raw.format === "pdf") p.format = raw.format;
     if(raw.output === "zip") p.output = "zip";
     if(typeof raw.scope === "string") p.scope = raw.scope;
   }catch(e){ /* defaults */ }
@@ -7441,7 +7752,7 @@ function openExportPicturesDialog(){
   if(active) scopes.push({id:"bay", label:"This bay — “" + active.name + "”"});
   if(tabBays.length > 1) scopes.push({id:"tab", label:"All " + noun + " (" + tabBays.length + ")"});
   if(allBays.length > 1 || !scopes.length) scopes.push({id:"all", label:"Whole project (" + allBays.length + (allBays.length === 1 ? " bay)" : " bays)")});
-  var P = loadExportPrefs();
+  var P = loadExportPrefs(), pp = printPrefs();
   var scope = scopes.filter(function(x){ return x.id === P.scope; })[0] ? P.scope : scopes[0].id;
   var off = {};
   function chosen(){
@@ -7456,6 +7767,7 @@ function openExportPicturesDialog(){
       if(!bays.length){ showToast("Tick at least one bay.", "error"); return false; }
       P.scope = scope; lsSet(EXPORTPREFS_KEY, JSON.stringify(P));
       var tabSlug = scope === "tab" ? slug(noun) : "";
+      if(P.format === "pdf"){ exportBaysPdf(bays, bays.length === 1 ? slug(bays[0].name) : slug(state.name || "patch-sheet") + "-" + (scope === "tab" ? tabSlug : "all-bays")); return; }
       if(bays.length === 1){ exportImage(bays[0], P.format); return; }
       if(P.output === "zip"){ exportBaysZip(bays, P.format, slug(state.name || "patch-sheet") + "-" + (scope === "tab" ? tabSlug : "all-bays")); return; }
       exportSheetImage(bays, P.format, P.layout, scope === "tab" ? "PATCH SHEET — " + noun.toUpperCase() : undefined, scope === "tab" ? "patch-sheet-" + tabSlug : "patch-sheet-master");
@@ -7481,12 +7793,17 @@ function openExportPicturesDialog(){
                 (scope === "all" ? '<span class="exp-tag">' + EXPORT_TYPE_TAG[b.type] + '</span>' : '') + '</label>';
             }).join("") + '</div></div>';
         }
-        if(multi) h += '<div class="field"><label>Result</label>' + seg("output", [["one", "One picture"], ["zip", "Separate pictures (.zip)"]], P.output) + '</div>';
-        if(multi && P.output === "one") h += '<div class="field"><label>Arrangement</label>' + seg("layout", [["compact", "Compact — side by side"], ["column", "Single column"]], P.layout) + '</div>';
-        h += '<div class="field"><label>Format</label>' + seg("format", [["png", "PNG"], ["jpg", "JPG"]], P.format) + '</div>';
+        var pdf = P.format === "pdf";
+        if(multi && !pdf) h += '<div class="field"><label>Result</label>' + seg("output", [["one", "One picture"], ["zip", "Separate pictures (.zip)"]], P.output) + '</div>';
+        if(multi && !pdf && P.output === "one") h += '<div class="field"><label>Arrangement</label>' + seg("layout", [["compact", "Compact — side by side"], ["column", "Single column"]], P.layout) + '</div>';
+        h += '<div class="field"><label>Format</label>' + seg("format", [["png", "PNG"], ["jpg", "JPG"], ["pdf", "PDF"]], P.format) + '</div>';
+        h += printLookHtml(pp, pdf);
+        if(pdf) h += '<div class="field"><label>Size on paper</label><div class="segmented" role="group">' + [["fit", "Fit each bay on a page"], ["actual", "Actual size — split across pages"]].map(function(o){
+          return '<button type="button" class="seg-btn' + (pp.size === o[0] ? ' is-active' : '') + '" data-look-seg="size" data-val="' + o[0] + '" aria-pressed="' + (pp.size === o[0]) + '">' + o[1] + '</button>'; }).join("") + '</div></div>';
         if(bays.some(isGearBay)) h += '<label class="exp-opt"><input type="checkbox" data-exp-photos="1"' + (ui.exportPhotos ? ' checked' : '') + ' /> Include gear photos</label>';
         var info;
         if(!bays.length) info = "Tick at least one bay.";
+        else if(pdf) info = "One PDF — " + (bays.length === 1 ? "“" + bays[0].name + "”" : "each of the " + bays.length + " bays on its own page") + (pp.size === "actual" ? ", at full size (wide bays carry on across pages)." : ", sized to fit the page.");
         else if(!multi) info = "One picture of " + (bays.length === 1 ? "“" + bays[0].name + "”" : "the selection") + ".";
         else if(P.output === "zip") info = bays.length + " pictures, delivered together in one .zip file.";
         else {
@@ -7512,6 +7829,7 @@ function openExportPicturesDialog(){
         else if(t.hasAttribute("data-exp-photos")){ ui.exportPhotos = t.checked; lsSet(PHOTOEXP_KEY, t.checked ? "1" : "0"); }
       });
       host.addEventListener("click", function(e){
+        if(printLookClick(e, pp)){ render(); return; }
         var sb = e.target.closest("[data-exp]");
         if(sb){ P[sb.getAttribute("data-exp")] = sb.getAttribute("data-val"); lsSet(EXPORTPREFS_KEY, JSON.stringify(P)); render(); return; }
         var all = e.target.closest("[data-exp-all]");
@@ -8583,7 +8901,7 @@ function exportClockCSV(){
 }
 function drawClockCanvas(m){
   var MARGIN = 44, TITLE_H = 104, CARD_H = 62, GAP = 12, INDENT = 44;
-  var colors = {panelColor:"#24272A", cellColor:"#2E3134", borderColor:"#454A4D", inkColor:"#ECEFED", faintColor:"#9BA2A0", accentColor:"#4FC79A", warnColor:"#E2694A", infoColor:"#E8A04C"};
+  var colors = canvasColors();
   // flatten tree to rows
   var rows = [];
   function walk(node, depth, parentIdx){
@@ -8626,7 +8944,7 @@ function drawClockCanvas(m){
   // recompute y with the orphan heading offset applied to every row after it
   rows.forEach(function(r, i){ rowY[i] = y0 + i * (CARD_H + GAP) + (i >= orphanStart && m.orphans.length ? ORPHAN_HEAD : 0); });
   // connectors first
-  ctx.strokeStyle = "#5b6163"; ctx.lineWidth = 2;
+  ctx.strokeStyle = colors.connector; ctx.lineWidth = 2;
   rows.forEach(function(r, i){
     if(r.parent < 0) return;
     var px = MARGIN + r.parent * 0 + rows[r.parent].depth * INDENT + 20, cx = MARGIN + r.depth * INDENT;
@@ -8661,7 +8979,7 @@ function drawClockCanvas(m){
     ctx.font = "700 12px 'IBM Plex Mono', 'SFMono-Regular', Consolas, monospace";
     var tw = ctx.measureText(tag).width + 20;
     ctx.fillStyle = tagColor; roundRect(ctx, x + w - tw - 14, y + 12, tw, 24, 12); ctx.fill();
-    ctx.fillStyle = "#0D1512"; ctx.textAlign = "center"; ctx.fillText(tag, x + w - 14 - tw / 2, y + 28); ctx.textAlign = "left";
+    ctx.fillStyle = colors.tagInk; ctx.textAlign = "center"; ctx.fillText(tag, x + w - 14 - tw / 2, y + 28); ctx.textAlign = "left";
   });
   // warnings
   var wy = TITLE_H + treeH + 30;
@@ -8684,6 +9002,12 @@ function exportClockImage(format){
   var m = clockModel();
   if(!m.devices.length){ showToast("Nothing on the clock map yet.", "error"); return; }
   var ready = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
+  if(format === "pdf"){
+    var pp = printPrefs();
+    return ready.then(function(){ return pdfFromJobs(pdfCanvasJobs(drawClockCanvas(m), "Clock map", PDF_PAPERS[pp.paper] || PDF_PAPERS.letter, "width"), pp.look === "bw"); })
+      .then(function(blob){ return saveFile("patch-sheet-clock-map.pdf", blob); })
+      .catch(function(err){ showToast(err && err.message ? err.message : "Couldn't make the PDF.", "error"); });
+  }
   ready.then(function(){
     var canvas = drawClockCanvas(m);
     canvas.toBlob(function(blob){
@@ -8693,6 +9017,29 @@ function exportClockImage(format){
   });
 }
 
+function openExportClockDialog(){
+  if(!clockModel().devices.length){ showToast("Nothing on the clock map yet.", "error"); return; }
+  var pp = printPrefs(), fmt = ui.clockExportFmt || "png";
+  openDialog({
+    title: "Export clock map", width: 520,
+    bodyHtml: '<div id="ckxBody"></div>',
+    buttons: [{label:"Cancel", cls:"btn-ghost"}, {label:"Export", cls:"btn-primary", primary:true, onClick:function(){ ui.clockExportFmt = fmt; exportClockImage(fmt); }}],
+    onOpen: function(root){
+      var host = root.querySelector("#ckxBody");
+      function render(){
+        host.innerHTML = '<div class="field"><label>Format</label><div class="segmented" role="group">' + [["png", "PNG"], ["jpg", "JPG"], ["pdf", "PDF"]].map(function(o){
+          return '<button type="button" class="seg-btn' + (fmt === o[0] ? ' is-active' : '') + '" data-ckx="' + o[0] + '" aria-pressed="' + (fmt === o[0]) + '">' + o[1] + '</button>'; }).join("") + '</div></div>' +
+          printLookHtml(pp, fmt === "pdf") + (fmt === "pdf" ? '<p class="fx-sub look-hint">The map fills the page width and runs on to more pages if it is long.</p>' : '');
+      }
+      root.addEventListener("click", function(e){
+        if(printLookClick(e, pp)){ render(); return; }
+        var b = e.target.closest("[data-ckx]");
+        if(b){ fmt = b.getAttribute("data-ckx"); render(); }
+      });
+      render();
+    }
+  });
+}
 
 /* ---------- cable types ---------- */
 // A project-level list of physical cable types (name + colour). Each link can
@@ -8850,7 +9197,7 @@ function exportCableTotalsCSV(){
 // right-angled cables between them. Auto mode lays the boxes out in columns from
 // the links; Manual mode uses the positions you dragged them to (state.diagram).
 var FLOW_DIM = 0.38;   // how strongly cables off the traced path still show
-var FLOW = {ROW_H:18, HEAD_H:30, GAP_Y:26, TRACK:5, LANE:5, MARGIN:50, W_GEAR:250, W_BAY:210, W_CHASSIS:230, W_SPLIT:370, PANEL_H:16, GUT:64};
+var FLOW = {ROW_H:18, HEAD_H:30, GAP_Y:26, TRACK:5, LANE:5, MARGIN:50, W_GEAR:250, W_BAY:210, W_CHASSIS:230, W_SPLIT:370, PANEL_H:16, GUT:64, FS:1};
 // TRS patchbays and snakes are drawn as two panels side by side ("split" boxes): the top row (snake: returns) on the
 // left, where gear outputs plug in, and the bottom row (snake: sends) on the right, feeding gear inputs. A TRS line holds
 // jack n of both rows, with its normalling drawn in the open gutter between them, where patch cables hop across too.
@@ -9171,6 +9518,9 @@ function flowPathSet(focus){
 function flowSvg(model, opts){
   opts = opts || {};
   var nodes = model.nodes, edges = model.edges, exp = !!opts.export;
+  // colours: the screen follows the app's light / dark mode; exports use the look picked in the export dialog
+  var C = opts.pal || lookPalette(exp ? printPrefs().look : screenLook()), FS = FLOW.FS || 1;
+  function fz(n){ return Math.round(n * FS * 10) / 10; }
   var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   function ext(x, y){ if(x < minX) minX = x; if(x > maxX) maxX = x; if(y < minY) minY = y; if(y > maxY) maxY = y; }
   nodes.forEach(function(nd){ ext(nd.x, nd.y); ext(nd.x + nd.w, nd.y + nd.h); });
@@ -9182,8 +9532,8 @@ function flowSvg(model, opts){
   if(exp){
     var counts = {};
     vis.forEach(function(e){ var k = e.link.ct || ""; counts[k] = (counts[k] || 0) + 1; });
-    (state.cableTypes || []).forEach(function(t){ if(counts[t.id]) legend.push({name:t.name, color:t.color, n:counts[t.id]}); });
-    if(counts[""]) legend.push({name:"Untyped", color:UNTYPED_COLOR, n:counts[""]});
+    (state.cableTypes || []).forEach(function(t){ if(counts[t.id]) legend.push({name:t.name, color:C.tone(t.color), dash:C.dash(t.id), n:counts[t.id]}); });
+    if(counts[""]) legend.push({name:"Untyped", color:C.untyped, dash:C.dash(""), n:counts[""]});
   }
   var vbW = (maxX - minX) + PAD * 2;
   if(exp) vbW = Math.max(vbW, 760);
@@ -9200,42 +9550,58 @@ function flowSvg(model, opts){
   var pathSet = (!exp && ui.flowFocus) ? flowPathSet(ui.flowFocus) : null, sel = exp ? {} : (ui.flowSel || {}), rowSel = exp ? {} : (ui.flowRowSel || {});
   var FONT = "IBM Plex Sans, Arial, Helvetica, sans-serif", MONO = "IBM Plex Mono, Menlo, Consolas, monospace";
   var s = '';
-  s += '<rect x="'+vbX+'" y="'+vbY+'" width="'+vbW+'" height="'+vbH+'" fill="#24272A"' + (exp ? ' rx="14"' : '') + '/>';
+  s += '<rect x="'+vbX+'" y="'+vbY+'" width="'+vbW+'" height="'+vbH+'" fill="'+C.bg+'"' + (exp && !C.light ? ' rx="14"' : '') + '/>';
   if(exp){
-    s += '<text x="'+(vbX + PAD)+'" y="'+(vbY + 50)+'" font-family="Big Shoulders Display, Arial Narrow, Arial, sans-serif" font-weight="800" font-size="34" fill="#4FC79A">SIGNAL FLOW</text>';
+    s += '<text x="'+(vbX + PAD)+'" y="'+(vbY + 50)+'" font-family="Big Shoulders Display, Arial Narrow, Arial, sans-serif" font-weight="800" font-size="34" fill="'+C.accent+'">SIGNAL FLOW</text>';
     var dateStr = new Date().toLocaleDateString(undefined, {year:"numeric", month:"short", day:"numeric"});
-    s += '<text x="'+(vbX + PAD)+'" y="'+(vbY + 70)+'" font-family="'+MONO+'" font-size="11" fill="#9BA2A0">'+escapeHtml(String(state.name || "Patch sheet").toUpperCase())+'   ·   '+vis.length+' CABLES   ·   EXPORTED '+escapeHtml(dateStr.toUpperCase())+'</text>';
-    if(opts.label) s += '<text x="'+(vbX + PAD)+'" y="'+(vbY + 90)+'" font-family="'+MONO+'" font-size="11" fill="#4FC79A">'+escapeHtml(fTrunc(opts.label, anyCtx ? 70 : 110))+'</text>';
-    if(anyCtx) s += '<text x="'+(vbX + vbW - PAD)+'" y="'+(vbY + 90)+'" text-anchor="end" font-family="'+MONO+'" font-size="10" fill="#9BA2A0">DIMMED = CONNECTED, NOT SELECTED</text>';
+    s += '<text x="'+(vbX + PAD)+'" y="'+(vbY + 70)+'" font-family="'+MONO+'" font-size="11" fill="'+C.faint+'">'+escapeHtml(String(state.name || "Patch sheet").toUpperCase())+'   ·   '+vis.length+' CABLES   ·   EXPORTED '+escapeHtml(dateStr.toUpperCase())+'</text>';
+    if(opts.label) s += '<text x="'+(vbX + PAD)+'" y="'+(vbY + 90)+'" font-family="'+MONO+'" font-size="11" fill="'+C.accent+'">'+escapeHtml(fTrunc(opts.label, anyCtx ? 70 : 110))+'</text>';
+    if(anyCtx) s += '<text x="'+(vbX + vbW - PAD)+'" y="'+(vbY + 90)+'" text-anchor="end" font-family="'+MONO+'" font-size="10" fill="'+C.faint+'">DIMMED = CONNECTED, NOT SELECTED</text>';
     legendRows.forEach(function(r){
       var x = vbX + PAD + r.x, y = vbY + 96 + fOff + r.y;
-      s += '<line x1="'+x+'" y1="'+y+'" x2="'+(x + 24)+'" y2="'+y+'" stroke="'+r.it.color+'" stroke-width="3" stroke-linecap="round"/>' +
-        '<text x="'+(x + 32)+'" y="'+(y + 4)+'" font-family="'+FONT+'" font-size="12" fill="#ECEFED">'+escapeHtml(r.it.name)+' · '+r.it.n+'</text>';
+      s += '<line x1="'+x+'" y1="'+y+'" x2="'+(x + 24)+'" y2="'+y+'" stroke="'+r.it.color+'" stroke-width="'+(C.bw ? (r.it.name === "Untyped" ? 1.4 : 2.4) : 3)+'"'+(r.it.dash ? ' stroke-dasharray="'+r.it.dash+'" stroke-linecap="butt"' : ' stroke-linecap="round"')+'/>' +
+        '<text x="'+(x + 32)+'" y="'+(y + 4)+'" font-family="'+FONT+'" font-size="12" fill="'+C.ink+'">'+escapeHtml(r.it.name)+' · '+r.it.n+'</text>';
     });
     if(nodes.some(function(nd){ return nd.split && !nd.snake && nd.rows.some(function(r){ return r.cells[0] && r.cells[1]; }); })){
       var kx = vbX + vbW - PAD - 222, ky = vbY + 46;
-      s += '<text x="'+kx+'" y="'+(ky + 3.5)+'" font-family="'+MONO+'" font-size="10" fill="#9BA2A0">T→B</text>' +
-        flowNormGlyph("normal", kx + 46, ky) + '<text x="'+(kx + 60)+'" y="'+(ky + 3.5)+'" font-family="'+MONO+'" font-size="10" fill="#9BA2A0">NORMAL</text>' +
-        flowNormGlyph("half-normal", kx + 122, ky) + '<text x="'+(kx + 136)+'" y="'+(ky + 3.5)+'" font-family="'+MONO+'" font-size="10" fill="#9BA2A0">HALF</text>' +
-        flowNormGlyph("thru", kx + 186, ky) + '<text x="'+(kx + 196)+'" y="'+(ky + 3.5)+'" font-family="'+MONO+'" font-size="10" fill="#9BA2A0">THRU</text>';
+      s += '<text x="'+kx+'" y="'+(ky + 3.5)+'" font-family="'+MONO+'" font-size="10" fill="'+C.faint+'">T→B</text>' +
+        flowNormGlyph("normal", kx + 46, ky, C.glyph) + '<text x="'+(kx + 60)+'" y="'+(ky + 3.5)+'" font-family="'+MONO+'" font-size="10" fill="'+C.faint+'">NORMAL</text>' +
+        flowNormGlyph("half-normal", kx + 122, ky, C.glyph) + '<text x="'+(kx + 136)+'" y="'+(ky + 3.5)+'" font-family="'+MONO+'" font-size="10" fill="'+C.faint+'">HALF</text>' +
+        flowNormGlyph("thru", kx + 186, ky, C.glyph) + '<text x="'+(kx + 196)+'" y="'+(ky + 3.5)+'" font-family="'+MONO+'" font-size="10" fill="'+C.faint+'">THRU</text>';
     }
     if(vis.some(function(e){ return e.link.clk; })){
-      s += '<text x="'+(vbX + vbW - PAD)+'" y="'+(vbY + 70)+'" text-anchor="end" font-family="'+MONO+'" font-size="10" fill="#9BA2A0">DASHED = CARRIES CLOCK</text>';
+      s += '<text x="'+(vbX + vbW - PAD)+'" y="'+(vbY + 70)+'" text-anchor="end" font-family="'+MONO+'" font-size="10" fill="'+C.faint+'">'+(C.bw ? 'HOLLOW LINE = CARRIES CLOCK' : 'DASHED = CARRIES CLOCK')+'</text>';
     }
   }
   function d(pts){ return "M" + pts.map(function(p){ return p[0] + " " + p[1]; }).join(" L"); }
+  var baseW = C.bw ? 2 : (exp && C.light ? 1.8 : 1.5);
   vis.forEach(function(e){
-    var l = e.link, inPath = !pathSet || pathSet[l.id] || sel[l.id], dash = l.clk ? ' stroke-dasharray="6 3"' : '';
-    if(sel[l.id]) s += '<path class="flow-halo" d="'+d(e.pts)+'" fill="none" stroke="#FFFFFF" stroke-opacity=".6" stroke-width="5.5" stroke-linejoin="round"/>';
-    s += '<path data-flow-cable="'+escapeAttr(l.id)+'" d="'+d(e.pts)+'" fill="none" stroke="'+cableColor(l)+'" stroke-width="'+(pathSet && inPath ? 2.6 : 1.5)+'" stroke-linejoin="round" opacity="'+(inPath ? 1 : FLOW_DIM)+'"'+dash+'/>';
+    var l = e.link, inPath = !pathSet || pathSet[l.id] || sel[l.id], col = C.cable(l), w = pathSet && inPath ? 2.6 : (C.bw && !cableTypeById(l.ct) ? 1.1 : baseW);
+    var pat = C.bw ? C.dash(l.ct || "") : (l.clk ? "6 3" : ""), dash = pat ? ' stroke-dasharray="'+pat+'"' : '';
+    if(sel[l.id]) s += '<path class="flow-halo" d="'+d(e.pts)+'" fill="none" stroke="'+C.halo+'" stroke-opacity=".6" stroke-width="5.5" stroke-linejoin="round"/>';
+    if(C.bw && l.clk){
+      // black & white: a clock cable is drawn hollow, so it still stands out without colour
+      s += '<path data-flow-cable="'+escapeAttr(l.id)+'" d="'+d(e.pts)+'" fill="none" stroke="'+col+'" stroke-width="'+(w + 2.6)+'" stroke-linejoin="round" opacity="'+(inPath ? 1 : FLOW_DIM)+'"'+dash+'/>' +
+        '<path d="'+d(e.pts)+'" fill="none" stroke="'+C.bg+'" stroke-width="'+Math.max(1.2, w - 0.6)+'" stroke-linejoin="round" opacity="'+(inPath ? 1 : FLOW_DIM)+'"'+dash+' pointer-events="none"/>';
+    } else {
+      s += '<path data-flow-cable="'+escapeAttr(l.id)+'" d="'+d(e.pts)+'" fill="none" stroke="'+col+'" stroke-width="'+w+'" stroke-linejoin="round" opacity="'+(inPath ? 1 : FLOW_DIM)+'"'+dash+'/>';
+    }
     if(!exp) s += '<path class="flow-hit" data-flow-link="'+escapeAttr(l.id)+'" d="'+d(e.pts)+'" fill="none" stroke="transparent" stroke-width="14" pointer-events="stroke"/>';
   });
   var inColor = {}, outColor = {};
   edges.forEach(function(e){
     if(hidden[e.link.ct || ""]) return;
-    inColor[e.link.to] = cableColor(e.link);
-    if(!outColor[e.link.from]) outColor[e.link.from] = cableColor(e.link);
+    inColor[e.link.to] = C.cable(e.link);
+    if(!outColor[e.link.from]) outColor[e.link.from] = C.cable(e.link);
   });
+  function pin(x, y, c, extra){ return '<circle'+(extra || '')+' cx="'+x+'" cy="'+y+'" r="4" fill="'+(c || C.bg)+'" stroke="'+(c || C.pin)+'" stroke-width="1.5"/>'; }
+  function selRect(x, yc, w){ return '<rect x="'+x+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+w+'" height="'+FLOW.ROW_H+'" rx="3" fill="'+C.selFill+'" stroke="'+C.ring+'" stroke-opacity=".75"/>'; }
+  function pickRect(x, yc, w, anchor){
+    return anchor
+      ? '<rect x="'+x+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+w+'" height="'+FLOW.ROW_H+'" rx="3" fill="'+C.anchorFill+'" stroke="'+C.amber+'" stroke-opacity=".9"/>'
+      : '<rect x="'+x+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+w+'" height="'+FLOW.ROW_H+'" rx="3" fill="'+C.pickFill+'" stroke="'+C.ring+'" stroke-opacity=".55"/>';
+  }
+  function txt(x, y, str, size, fill, extra){ return '<text x="'+x+'" y="'+y+'"'+(extra || '')+' font-family="'+FONT+'" font-size="'+fz(size)+'" fill="'+fill+'">'+escapeHtml(str)+'</text>'; }
   function splitFrame(nd){
     // header across the top, then two panels; the gutter between them stays open so cables patched across show through
     var X = nd.x, Y = nd.y, W = nd.w, H = nd.h, P = nd.pw, PY = Y + FLOW.HEAD_H, r = 6, q = 4;
@@ -9243,12 +9609,12 @@ function flowSvg(model, opts){
       ' H'+(X+W-P+r)+' Q'+(X+W-P)+' '+(Y+H)+' '+(X+W-P)+' '+(Y+H-r)+' V'+(PY+q)+' Q'+(X+W-P)+' '+PY+' '+(X+W-P-q)+' '+PY+
       ' H'+(X+P+q)+' Q'+(X+P)+' '+PY+' '+(X+P)+' '+(PY+q)+' V'+(Y+H-r)+' Q'+(X+P)+' '+(Y+H)+' '+(X+P-r)+' '+(Y+H)+
       ' H'+(X+r)+' Q'+X+' '+(Y+H)+' '+X+' '+(Y+H-r)+' V'+(Y+r)+' Q'+X+' '+Y+' '+(X+r)+' '+Y+' Z';
-    return '<path class="flow-split" d="'+path+'" fill="#2E3134" stroke="#454A4D"/>' +
-      '<rect x="'+X+'" y="'+Y+'" width="5" height="'+H+'" rx="2" fill="'+(nd.color || "#5E6567")+'"/>' +
-      '<line x1="'+(X+8)+'" y1="'+(PY+FLOW.PANEL_H)+'" x2="'+(X+P-6)+'" y2="'+(PY+FLOW.PANEL_H)+'" stroke="#3C4144"/>' +
-      '<line x1="'+(X+W-P+6)+'" y1="'+(PY+FLOW.PANEL_H)+'" x2="'+(X+W-6)+'" y2="'+(PY+FLOW.PANEL_H)+'" stroke="#3C4144"/>' +
-      '<text class="flow-panel-head" x="'+(X+14)+'" y="'+(PY+11)+'" font-family="'+MONO+'" font-size="8" letter-spacing=".4" fill="#4FC79A">'+escapeHtml(nd.panels[0])+'</text>' +
-      '<text class="flow-panel-head" x="'+(X+W-P+10)+'" y="'+(PY+11)+'" font-family="'+MONO+'" font-size="8" letter-spacing=".4" fill="#E5A63C">'+escapeHtml(nd.panels[1])+'</text>';
+    return '<path class="flow-split" d="'+path+'" fill="'+C.box+'" stroke="'+C.line+'"/>' +
+      '<rect x="'+X+'" y="'+Y+'" width="5" height="'+H+'" rx="2" fill="'+(nd.color ? C.tone(nd.color) : C.strip)+'"/>' +
+      '<line x1="'+(X+8)+'" y1="'+(PY+FLOW.PANEL_H)+'" x2="'+(X+P-6)+'" y2="'+(PY+FLOW.PANEL_H)+'" stroke="'+C.sep+'"/>' +
+      '<line x1="'+(X+W-P+6)+'" y1="'+(PY+FLOW.PANEL_H)+'" x2="'+(X+W-6)+'" y2="'+(PY+FLOW.PANEL_H)+'" stroke="'+C.sep+'"/>' +
+      '<text class="flow-panel-head" x="'+(X+14)+'" y="'+(PY+11*FS)+'" font-family="'+MONO+'" font-size="'+fz(8)+'" letter-spacing=".4" fill="'+C.accent+'">'+escapeHtml(nd.panels[0])+'</text>' +
+      '<text class="flow-panel-head" x="'+(X+W-P+10)+'" y="'+(PY+11*FS)+'" font-family="'+MONO+'" font-size="'+fz(8)+'" letter-spacing=".4" fill="'+C.amber+'">'+escapeHtml(nd.panels[1])+'</text>';
   }
   function splitRows(nd){
     var t = '', gx = nd.x + nd.w / 2;
@@ -9257,58 +9623,42 @@ function flowSvg(model, opts){
       r.cells.forEach(function(c, k){
         if(!c) return;
         var id = c.ep.id, px = k ? nd.x + nd.w - nd.pw : nd.x, inX = flowPinX(nd, k, "in"), outX = flowPinX(nd, k, "out");
-        if(!exp && rowSel[id]) t += '<rect x="'+(px + 2)+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+(nd.pw - 4)+'" height="'+FLOW.ROW_H+'" rx="3" fill="rgba(79,199,154,.16)" stroke="#4FC79A" stroke-opacity=".75"/>';
-        if(!exp && nd.pickView && (c.anchor || c.pick)){
-          t += c.anchor
-            ? '<rect x="'+(px + 2)+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+(nd.pw - 4)+'" height="'+FLOW.ROW_H+'" rx="3" fill="rgba(229,166,60,.18)" stroke="#E5A63C" stroke-opacity=".9"/>'
-            : '<rect x="'+(px + 2)+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+(nd.pw - 4)+'" height="'+FLOW.ROW_H+'" rx="3" fill="rgba(79,199,154,.10)" stroke="#4FC79A" stroke-opacity=".55"/>';
-        }
+        if(!exp && rowSel[id]) t += selRect(px + 2, yc, nd.pw - 4);
+        if(!exp && nd.pickView && (c.anchor || c.pick)) t += pickRect(px + 2, yc, nd.pw - 4, c.anchor);
         // the outer jack always shows; the one facing the gutter only when a cable uses it
         var ci = inColor[id], co = outColor[id];
-        if(!k || ci) t += '<circle data-pin="in" cx="'+inX+'" cy="'+yc+'" r="4" fill="'+(ci || "#24272A")+'" stroke="'+(ci || "#6B7173")+'" stroke-width="1.5"/>';
-        if(k || co) t += '<circle data-pin="out" cx="'+outX+'" cy="'+yc+'" r="4" fill="'+(co || "#24272A")+'" stroke="'+(co || "#6B7173")+'" stroke-width="1.5"/>';
-        t += '<text x="'+(px + (k ? 11 : 14))+'" y="'+(yc + 3.5)+'" font-family="'+FONT+'" font-size="10" fill="#ECEFED">'+escapeHtml(fTrunc(c.label, 25))+'</text>';
+        if(!k || ci) t += pin(inX, yc, ci, ' data-pin="in"');
+        if(k || co) t += pin(outX, yc, co, ' data-pin="out"');
+        t += txt(px + (k ? 11 : 14), yc + 3.5 * FS, fTrunc(c.label, 25), 10, C.ink);
         if(!exp && (!nd.pickView || c.pick)) t += '<rect class="flow-row-hit" data-flow-eps="'+escapeAttr(id)+'" x="'+px+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+nd.pw+'" height="'+FLOW.ROW_H+'" fill="transparent" pointer-events="all"/>';
       });
-      if(!nd.snake && r.norm && r.cells[0] && r.cells[1]) t += flowNormGlyph(r.norm, gx, yc);
+      if(!nd.snake && r.norm && r.cells[0] && r.cells[1]) t += flowNormGlyph(r.norm, gx, yc, C.glyph);
     });
     return t;
   }
   nodes.forEach(function(nd){
     s += '<g' + (nd.ctx ? ' opacity=".45"' : '') + (exp ? '' : ' class="flow-node" data-flow-node="'+escapeAttr(nd.id)+'"') + '>';
     if(!exp) s += '<title>' + escapeHtml(nd.title + " — " + nd.sub) + '</title>';
-    s += (nd.split ? splitFrame(nd) : '<rect x="'+nd.x+'" y="'+nd.y+'" width="'+nd.w+'" height="'+nd.h+'" rx="6" fill="#2E3134" stroke="#454A4D"/>' +
-      '<rect x="'+nd.x+'" y="'+nd.y+'" width="5" height="'+nd.h+'" rx="2" fill="'+(nd.color || "#5E6567")+'"/>') +
-      (!exp && !nd.pickView && ui.flowBox === nd.id ? '<rect x="'+(nd.x - 2)+'" y="'+(nd.y - 2)+'" width="'+(nd.w + 4)+'" height="'+(nd.h + 4)+'" rx="8" fill="none" stroke="#4FC79A" stroke-width="2"/>' : '') +
-      '<text x="'+(nd.x + 14)+'" y="'+(nd.y + 14)+'" font-family="'+FONT+'" font-weight="700" font-size="12" fill="#ECEFED">'+escapeHtml(fTrunc(nd.title, 34))+'</text>' +
-      '<text x="'+(nd.x + 14)+'" y="'+(nd.y + 25)+'" font-family="'+MONO+'" font-size="8.5" fill="#9BA2A0">'+escapeHtml(fTrunc(nd.sub.toUpperCase(), 40))+'</text>';
+    s += (nd.split ? splitFrame(nd) : '<rect x="'+nd.x+'" y="'+nd.y+'" width="'+nd.w+'" height="'+nd.h+'" rx="6" fill="'+C.box+'" stroke="'+C.line+'"/>' +
+      '<rect x="'+nd.x+'" y="'+nd.y+'" width="5" height="'+nd.h+'" rx="2" fill="'+(nd.color ? C.tone(nd.color) : C.strip)+'"/>') +
+      (!exp && !nd.pickView && ui.flowBox === nd.id ? '<rect x="'+(nd.x - 2)+'" y="'+(nd.y - 2)+'" width="'+(nd.w + 4)+'" height="'+(nd.h + 4)+'" rx="8" fill="none" stroke="'+C.ring+'" stroke-width="2"/>' : '') +
+      '<text x="'+(nd.x + 14)+'" y="'+(nd.y + 14 * FS)+'" font-family="'+FONT+'" font-weight="700" font-size="'+fz(12)+'" fill="'+C.ink+'">'+escapeHtml(fTrunc(nd.title, 34))+'</text>' +
+      '<text x="'+(nd.x + 14)+'" y="'+(nd.y + 25 * FS)+'" font-family="'+MONO+'" font-size="'+fz(8.5)+'" fill="'+C.faint+'">'+escapeHtml(fTrunc(nd.sub.toUpperCase(), 40))+'</text>';
     if(nd.split) s += splitRows(nd);
     else nd.rows.forEach(function(r){
       var yc = flowPinY(nd, r);
       var rowEps = [];
       if(r.l) rowEps.push(r.l.id);
       if(r.r && (!r.l || r.r.id !== r.l.id)) rowEps.push(r.r.id);
-      if(!exp && rowEps.some(function(id){ return rowSel[id]; })){
-        s += '<rect x="'+(nd.x + 2)+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+(nd.w - 4)+'" height="'+FLOW.ROW_H+'" rx="3" fill="rgba(79,199,154,.16)" stroke="#4FC79A" stroke-opacity=".75"/>';
-      }
-      if(!exp && nd.pickView && (r.anchor || r.pick)){
-        s += r.anchor
-          ? '<rect x="'+(nd.x + 2)+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+(nd.w - 4)+'" height="'+FLOW.ROW_H+'" rx="3" fill="rgba(229,166,60,.18)" stroke="#E5A63C" stroke-opacity=".9"/>'
-          : '<rect x="'+(nd.x + 2)+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+(nd.w - 4)+'" height="'+FLOW.ROW_H+'" rx="3" fill="rgba(79,199,154,.10)" stroke="#4FC79A" stroke-opacity=".55"/>';
-      }
-      if(r.l){
-        var c1 = inColor[r.l.id];
-        s += '<circle cx="'+nd.x+'" cy="'+yc+'" r="4" fill="'+(c1 || "#24272A")+'" stroke="'+(c1 || "#6B7173")+'" stroke-width="1.5"/>';
-      }
-      if(r.r){
-        var c2 = outColor[r.r.id];
-        s += '<circle cx="'+(nd.x + nd.w)+'" cy="'+yc+'" r="4" fill="'+(c2 || "#24272A")+'" stroke="'+(c2 || "#6B7173")+'" stroke-width="1.5"/>';
-      }
+      if(!exp && rowEps.some(function(id){ return rowSel[id]; })) s += selRect(nd.x + 2, yc, nd.w - 4);
+      if(!exp && nd.pickView && (r.anchor || r.pick)) s += pickRect(nd.x + 2, yc, nd.w - 4, r.anchor);
+      if(r.l) s += pin(nd.x, yc, inColor[r.l.id]);
+      if(r.r) s += pin(nd.x + nd.w, yc, outColor[r.r.id]);
       if(r.label != null){
-        s += '<text x="'+(nd.x + 14)+'" y="'+(yc + 3.5)+'" font-family="'+FONT+'" font-size="10" fill="#ECEFED">'+escapeHtml(fTrunc(r.label, 34))+'</text>';
+        s += txt(nd.x + 14, yc + 3.5 * FS, fTrunc(r.label, 34), 10, C.ink);
       } else {
-        if(r.ll) s += '<text x="'+(nd.x + 12)+'" y="'+(yc + 3.5)+'" font-family="'+FONT+'" font-size="10" fill="#ECEFED">'+escapeHtml(fTrunc(r.ll, 18))+'</text>';
-        if(r.rl) s += '<text x="'+(nd.x + nd.w - 12)+'" y="'+(yc + 3.5)+'" text-anchor="end" font-family="'+FONT+'" font-size="10" fill="#ECEFED">'+escapeHtml(fTrunc(r.rl, 18))+'</text>';
+        if(r.ll) s += txt(nd.x + 12, yc + 3.5 * FS, fTrunc(r.ll, 18), 10, C.ink);
+        if(r.rl) s += txt(nd.x + nd.w - 12, yc + 3.5 * FS, fTrunc(r.rl, 18), 10, C.ink, ' text-anchor="end"');
       }
       if(!exp && rowEps.length && (!nd.pickView || r.pick)) s += '<rect class="flow-row-hit" data-flow-eps="'+escapeAttr(rowEps.join(" "))+'" x="'+nd.x+'" y="'+(yc - FLOW.ROW_H / 2)+'" width="'+nd.w+'" height="'+FLOW.ROW_H+'" fill="transparent" pointer-events="all"/>';
     });
@@ -9318,7 +9668,7 @@ function flowSvg(model, opts){
   if(exp) attrs += ' width="'+vbW+'" height="'+vbH+'"';
   else if(ui.flowZoom && !opts.pick) attrs += ' width="'+Math.round(vbW * ui.flowZoom)+'" height="'+Math.round(vbH * ui.flowZoom)+'"';
   else attrs += ' style="width:100%;max-width:'+Math.round(vbW * 1.6)+'px;height:auto;"';
-  return {svg:'<svg id="flowSvg" '+attrs+'>' + s + '</svg>', w:vbW, h:vbH};
+  return {svg:'<svg id="flowSvg" '+attrs+'>' + s + '</svg>', w:vbW, h:vbH, x:vbX, y:vbY, bg:C.bg};
 }
 function flowSetMode(mode){
   if(ui.readOnly) return;
@@ -9462,7 +9812,7 @@ function renderFlowPick(host, sl, st){
   } else {
     html += '<div class="flow-scroll" id="flowScroll"><div id="flowSvgHost">' + flowSvg(m, {pick:true}).svg + '</div></div></div>';
     host.innerHTML = html;
-    var sc = document.getElementById("flowScroll"); sc.scrollLeft = sl; sc.scrollTop = st;
+    var sc = document.getElementById("flowScroll"); sc.style.background = lookPalette(screenLook()).bg; sc.scrollLeft = sl; sc.scrollTop = st;
   }
   host.onclick = flowTabClick;
   host.onchange = null;
@@ -9508,6 +9858,7 @@ function renderFlowTab(host){
     html += '<div class="flow-scroll" id="flowScroll"><div id="flowSvgHost">' + flowSvg(m, {}).svg + '</div></div></div>';
     host.innerHTML = html;
     var sc = document.getElementById("flowScroll");
+    sc.style.background = lookPalette(screenLook()).bg;
     if(!prevNormal && ui.flowPos){ sl = ui.flowPos.sl; st = ui.flowPos.st; }   // back from another tab: same place as before
     sc.scrollLeft = sl; sc.scrollTop = st;
     sc.addEventListener("scroll", function(){ ui.flowPos = {sl:sc.scrollLeft, st:sc.scrollTop}; });
@@ -9883,16 +10234,20 @@ function flowExportLabel(plan, ch){
 // Builds the picture for one plan, or null when it has no cables. Everything with no cable types switched off is drawn
 // exactly as the diagram is arranged; any narrower choice is trimmed, then packed closer together.
 function flowExportBuild(plan, ch){
+  var large = !!printPrefs().large;
+  return flowWithScale(large ? 1.2 : 1, function(){ return flowExportBuildAt(plan, ch, large); });
+}
+function flowExportBuildAt(plan, ch, large){
   var scope = plan.scope || "all";
   var anyHidden = Object.keys(ui.flowHidden || {}).some(function(k){ return ui.flowHidden[k]; });
-  if(scope === "all" && !anyHidden){
+  if(scope === "all" && !anyHidden && !large){
     var m = flowModel();
     if(!m.edges.length) return null;
     return {out:flowSvg(m, {export:true}), nodes:m.nodes.length, cables:m.edges.length};
   }
   var sub = flowSubsetGraph(plan);
   if(!sub.edges.length) return null;
-  var m2 = flowModel({graph:sub, repack:!plan.keep});
+  var m2 = flowModel({graph:sub, repack:large || !plan.keep});   // bigger boxes would overlap hand-placed spots
   var label = scope === "all" ? "" : flowExportLabel(plan, ch || flowFilterChoices());
   return {out:flowSvg(m2, {export:true, hidden:{}, label:label}), nodes:m2.nodes.length, cables:m2.edges.length};
 }
@@ -9905,7 +10260,7 @@ function flowSvgBlob(out, format){
       var cv = document.createElement("canvas");
       cv.width = Math.max(1, Math.round(out.w * sc)); cv.height = Math.max(1, Math.round(out.h * sc));
       var cx = cv.getContext("2d");
-      cx.fillStyle = "#24272A"; cx.fillRect(0, 0, cv.width, cv.height);
+      cx.fillStyle = out.bg || "#24272A"; cx.fillRect(0, 0, cv.width, cv.height);
       cx.drawImage(img, 0, 0, cv.width, cv.height);
       URL.revokeObjectURL(url);
       cv.toBlob(function(blob){
@@ -9932,7 +10287,7 @@ function flowExportSvg(plan){
 // Draws and saves the chosen picture, or (split) one picture per ticked item in a .zip.
 function flowRunExport(plan, format, split, ch){
   ch = ch || flowFilterChoices();
-  var ext = format === "jpg" ? "jpg" : format === "svg" ? "svg" : "png", base = "patch-sheet-signal-flow", items = [];
+  var ext = format === "jpg" ? "jpg" : format === "svg" ? "svg" : format === "pdf" ? "pdf" : "png", base = "patch-sheet-signal-flow", items = [];
   var listFor = {type:ch.types, group:ch.groups, cable:ch.cables, pieces:ch.pieces}[plan.scope];
   if(split && listFor){
     listFor.filter(function(x){ return !!(plan.picks || {})[x.key]; }).forEach(function(x){
@@ -9940,6 +10295,7 @@ function flowRunExport(plan, format, split, ch){
       items.push({plan:{scope:plan.scope, picks:pk, ctx:plan.ctx, keep:plan.keep}, name:x.name});
     });
   } else items.push({plan:plan, name:null});
+  if(ext === "pdf") return flowRunPdf(items, plan, ch, base);
   function render(it){
     var b = flowExportBuild(it.plan, ch);
     if(!b) return Promise.resolve(null);
@@ -9973,12 +10329,28 @@ function flowRunExport(plan, format, split, ch){
     return saveFile(slug(state.name || "patch-sheet") + "-signal-flow-" + plan.scope + ".zip", zipStore(files));
   }).catch(function(err){ showToast(err && err.message ? err.message : "Couldn't make the zip file.", "error"); });
 }
+// a PDF: one section per picture (several when "one for each ticked item"), each on one page or split across pages
+function flowRunPdf(items, plan, ch, base){
+  var pp = printPrefs(), paper = PDF_PAPERS[pp.paper] || PDF_PAPERS.letter, jobs = [], skipped = [];
+  items.forEach(function(it){
+    var b = flowExportBuild(it.plan, ch);
+    if(!b){ skipped.push(it.name); return; }
+    var lbl = it.name || (it.plan.scope === "all" ? "" : flowExportLabel(it.plan, ch));
+    jobs = jobs.concat(flowPdfJobs(b.out, "Signal flow" + (lbl ? " — " + lbl : ""), paper, pp.size));
+  });
+  if(!jobs.length){ showToast("No cables match that selection.", "error"); return Promise.resolve(false); }
+  if(skipped.length && items.length > 1) showToast("Left out (no cables): " + skipped.join(", ") + ".", "info");
+  if(jobs.length > 1) showToast("Drawing " + jobs.length + " pages…", "info");
+  var names = flowExportNames(plan, ch), suffix = plan.scope === "trace" ? "-trace" : names.length ? "-" + slug(names.slice(0, 3).join("-")) : "";
+  return pdfFromJobs(jobs, pp.look === "bw").then(function(blob){ return saveFile(base + suffix + ".pdf", blob); })
+    .catch(function(err){ showToast(err && err.message ? err.message : "Couldn't make the PDF.", "error"); });
+}
 var FLOWEXPORT_KEY = NS + ".flowexport.v1";
 function loadFlowExportPrefs(){
   var p = {format:"png", ctx:true, keep:false, split:false};
   try{
     var r = JSON.parse(lsGet(FLOWEXPORT_KEY) || "{}");
-    if(r.format === "jpg" || r.format === "svg") p.format = r.format;
+    if(r.format === "jpg" || r.format === "svg" || r.format === "pdf") p.format = r.format;
     if(r.ctx === false) p.ctx = false;
     if(r.keep === true) p.keep = true;
     if(r.split === true) p.split = true;
@@ -9991,7 +10363,7 @@ function openExportDiagramDialog(opts){
   opts = opts || {};
   var ch = flowFilterChoices();
   if(!ch.pieces.length){ showToast("No connections to draw yet — link some ports first.", "error"); return; }
-  var P = loadFlowExportPrefs();
+  var P = loadFlowExportPrefs(), pp = printPrefs();
   var hasTrace = Object.keys(flowTraceIds()).length > 0;
   var scope = FLOWEXPORT_SCOPES.filter(function(x){ return x[0] === opts.scope; })[0] ? opts.scope : "all";
   if(scope === "trace" && !hasTrace) scope = "all";
@@ -10009,7 +10381,14 @@ function openExportDiagramDialog(opts){
     if(!sub.edges.length) return {t:"No cables match that selection.", bad:true};
     var ctxN = sub.nodes.filter(function(nd){ return nd.ctx; }).length;
     var t = sub.nodes.length + (sub.nodes.length === 1 ? " box" : " boxes") + (ctxN ? " (" + ctxN + " dimmed, for context)" : "") + " · " + sub.edges.length + (sub.edges.length === 1 ? " cable" : " cables") + ".";
-    if(P.split && splitOK()) t = nPicked() + " pictures, delivered together in one .zip file. " + "Together: " + t;
+    if(P.split && splitOK()) t = nPicked() + (P.format === "pdf" ? " pictures, one after another in one PDF. " : " pictures, delivered together in one .zip file. ") + "Together: " + t;
+    if(P.format === "pdf" && !(P.split && splitOK())){
+      var b = flowExportBuild(plan()), paper = PDF_PAPERS[pp.paper] || PDF_PAPERS.letter;
+      if(b){ var tp = pdfTilePlan(b.out.w, b.out.h, paper, pp.size, 1), n = tp.tiles.length;
+        t += " PDF: " + n + (n === 1 ? " page" : " pages") + " on " + paper.name + (tp.a.land ? " landscape" : " portrait") +
+          (pp.size === "actual" ? " — text prints at about " + (pp.large ? 9 : 7.5) + " pt." : (function(){ var pt = Math.round(tp.s * (pp.large ? 12 : 10) * 10) / 10;
+            return " — text prints at about " + pt + " pt" + (pt < 6 ? " (small — try Actual size, bigger paper or Large text)." : "."); })()); }
+    }
     return {t:t, bad:false};
   }
   openDialog({
@@ -10067,7 +10446,12 @@ function openExportDiagramDialog(opts){
           h += '<label class="exp-opt"><input type="checkbox" data-fx="keep"' + (P.keep ? ' checked' : '') + ' /> Keep my hand-placed positions (leaves gaps)</label>';
         }
         h += '<div id="fxResult"></div>';
-        h += '<div class="field"><label>Format</label>' + seg("format", [["png", "PNG"], ["jpg", "JPG"], ["svg", "SVG (vector)"]], P.format) + '</div>';
+        h += '<div class="field"><label>Format</label>' + seg("format", [["png", "PNG"], ["jpg", "JPG"], ["svg", "SVG (vector)"], ["pdf", "PDF"]], P.format) + '</div>';
+        h += printLookHtml(pp, P.format === "pdf");
+        if(P.format === "pdf") h += '<div class="field"><label>Size on paper</label><div class="segmented" role="group">' + [["fit", "Fit on one page"], ["actual", "Actual size — split across pages"]].map(function(o){
+          return '<button type="button" class="seg-btn' + (pp.size === o[0] ? ' is-active' : '') + '" data-look-seg="size" data-val="' + o[0] + '" aria-pressed="' + (pp.size === o[0]) + '">' + o[1] + '</button>'; }).join("") + '</div>' +
+          (pp.size === "actual" ? '<p class="fx-sub look-hint">Pages overlap a little so you can trim and tape them together; each page says where it goes.</p>' : '') + '</div>';
+        h += '<label class="exp-opt"><input type="checkbox" data-look-large' + (pp.large ? ' checked' : '') + ' /> Large text — boxes and lettering 20% bigger' + (manual ? ' (lays the boxes out automatically)' : '') + '</label>';
         if(chipsOff && scope !== "cable" && scope !== "trace") h += '<p class="insp-empty" style="padding:0;">Cable types switched off in the diagram view stay hidden in the export.</p>';
         host.innerHTML = h;
         updateInfo();
@@ -10081,10 +10465,12 @@ function openExportDiagramDialog(opts){
           updateInfo();
           return;
         }
+        if(t.hasAttribute("data-look-large")){ pp.large = t.checked; savePrintPrefs(pp); updateInfo(); return; }
         var fx = t.getAttribute("data-fx");
         if(fx){ P[fx] = t.checked; updateInfo(); }
       });
       root.addEventListener("click", function(e){
+        if(printLookClick(e, pp)){ var nmL = e.target.closest("[data-look-seg]").getAttribute("data-look-seg"); render(); var bk = host.querySelector('[data-look-seg="' + nmL + '"].is-active'); if(bk) bk.focus(); return; }
         var b = e.target.closest("[data-fx-all]");
         if(b){
           var on = b.getAttribute("data-fx-all") === "1";
